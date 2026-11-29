@@ -7,7 +7,7 @@ import { latestMacRelease, validateMacFeed, prepareMacFeed } from '../prepare-ma
 
 const mac = (tag, extra = {}) => ({ tag_name: tag, draft: false, prerelease: false,
   assets: [{ name: 'appcast.xml' }, { name: 'Codex-Account-Switcher-macos-arm64.dmg' }], ...extra });
-const feed = tag => `<rss><channel><item><enclosure url="https://github.com/liuzhao1225/codex-account-switcher/releases/download/${tag}/Codex-Account-Switcher-macos-arm64.dmg" sparkle:edSignature="fixture" /></item></channel></rss>`;
+const feed = tag => `<rss><channel><item><enclosure url="https://github.com/ajjs1ajjs/codex-account-switcher/releases/download/${tag}/Codex-Account-Switcher-macos-arm64.dmg" sparkle:edSignature="fixture" /></item></channel></rss>`;
 
 test('macOS ignores newer Windows releases, drafts, previews and incomplete releases', () => {
   const releases = [mac('windows-v99.0.0'), mac('macos-v3.0.0', { draft: true }),

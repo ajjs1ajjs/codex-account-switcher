@@ -43,12 +43,20 @@ public partial class App : Application
         base.OnStartup(e);
         if (!startRuntime) return;
         if (e.Args.Contains("--self-test")) { await SelfTestAsync(); return; }
-        WaitForReplacedProcess(e.Args);
+        var waitedForReplacement = WaitForReplacedProcess(e.Args);
         try {
             var dataPath = Environment.GetEnvironmentVariable("CODEX_SWITCHER_DATA_HOME")
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Codex Account Switcher");
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(dataPath).ToUpperInvariant())));
-            instance = new Mutex(true, @"Local\CodexAccountSwitcher-" + key, out ownsMutex);
+            var mutexName = @"Local\CodexAccountSwitcher-" + key;
+            instance = new Mutex(true, mutexName, out ownsMutex);
+            if (!ownsMutex && waitedForReplacement) {
+                for (var attempt = 0; attempt < 20 && !ownsMutex; attempt++) {
+                    instance.Dispose();
+                    Thread.Sleep(150);
+                    instance = new Mutex(true, mutexName, out ownsMutex);
+                }
+            }
             activateWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CodexAccountSwitcher-Activate-" + key);
             if (!ownsMutex) { activateWindow.Set(); Shutdown(); return; }
             _ = Task.Run(() => NativeSettings.CleanupReplacedExecutable());
@@ -154,13 +162,14 @@ public partial class App : Application
         window?.CloseForExit();
         Shutdown();
     }
-    private static void WaitForReplacedProcess(string[] args) {
+    private static bool WaitForReplacedProcess(string[] args) {
         var index = Array.IndexOf(args, "--wait-pid");
-        if (index < 0 || index + 1 >= args.Length || !int.TryParse(args[index + 1], out var pid) || pid <= 0) return;
+        if (index < 0 || index + 1 >= args.Length || !int.TryParse(args[index + 1], out var pid) || pid <= 0) return false;
         try {
             using var previous = Process.GetProcessById(pid);
-            previous.WaitForExit(10000);
+            previous.WaitForExit(15000);
         } catch { }
+        return true;
     }
     private async Task SelfTestAsync() {
         var root = Path.Combine(Path.GetTempPath(), "switcher-package-check-" + Guid.NewGuid());

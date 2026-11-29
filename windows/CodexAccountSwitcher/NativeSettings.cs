@@ -27,6 +27,7 @@ public sealed class NativeSettings
     private const string WindowsAssetName = "Codex-Account-Switcher-windows-x64.exe";
     private const string WindowsChecksumAssetName = WindowsAssetName + ".sha256";
     private const long MaxInstallerBytes = 512L * 1024 * 1024;
+    private const long MaxChecksumBytes = 4096;
 
     public string Version => typeof(NativeSettings).Assembly.GetName().Version!.ToString(3);
     public bool LaunchAtLogin {
@@ -91,7 +92,9 @@ public sealed class NativeSettings
             UpdateError = "update_install_failed"; Changed?.Invoke(); return false;
         }
         var currentExe = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(currentExe) || !currentExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+        if (string.IsNullOrWhiteSpace(currentExe)
+            || !currentExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetFileName(currentExe), "dotnet.exe", StringComparison.OrdinalIgnoreCase)) {
             UpdateError = "update_install_failed"; Changed?.Invoke(); return false;
         }
 
@@ -102,8 +105,8 @@ public sealed class NativeSettings
             using var http = CreateHttpClient(TimeSpan.FromMinutes(10));
             var expectedSha256 = UpdateDigestSha256;
             if (expectedSha256 == null && UpdateChecksumUri != null && IsHttpsUri(UpdateChecksumUri)) {
-                var sumText = await http.GetStringAsync(UpdateChecksumUri);
-                expectedSha256 = ParseSha256(sumText);
+                var sumText = await DownloadTextAsync(http, UpdateChecksumUri, MaxChecksumBytes);
+                expectedSha256 = ParseSha256(sumText, WindowsAssetName);
             }
             if (string.IsNullOrEmpty(expectedSha256)) throw new InvalidOperationException("Missing release SHA-256 digest.");
 
@@ -117,7 +120,8 @@ public sealed class NativeSettings
                 var start = new ProcessStartInfo(currentExe) { UseShellExecute = false };
                 start.ArgumentList.Add("--wait-pid");
                 start.ArgumentList.Add(Environment.ProcessId.ToString());
-                if (Process.Start(start) == null) throw new InvalidOperationException("Could not start updated executable.");
+                using var relaunched = Process.Start(start)
+                    ?? throw new InvalidOperationException("Could not start updated executable.");
             } catch {
                 RestoreExecutable(currentExe);
                 throw;
@@ -141,26 +145,35 @@ public sealed class NativeSettings
 
     public static WindowsReleaseInfo? LatestWindowsRelease(JsonElement releases)
     {
+        if (releases.ValueKind != JsonValueKind.Array) return null;
         WindowsReleaseInfo? best = null;
         foreach (var release in releases.EnumerateArray()) {
-            if (release.GetProperty("draft").GetBoolean()) continue;
-            if (release.TryGetProperty("prerelease", out var preview) && preview.GetBoolean()) continue;
-            var tag = release.GetProperty("tag_name").GetString();
+            if (release.ValueKind != JsonValueKind.Object) continue;
+            if (release.TryGetProperty("draft", out var draftProp) && draftProp.ValueKind == JsonValueKind.True) continue;
+            if (release.TryGetProperty("prerelease", out var previewProp) && previewProp.ValueKind == JsonValueKind.True) continue;
+            if (!release.TryGetProperty("tag_name", out var tagProp) || tagProp.ValueKind != JsonValueKind.String) continue;
+            var tag = tagProp.GetString();
             if (tag == null || !Regex.IsMatch(tag, @"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z")) continue;
             if (!System.Version.TryParse(tag[1..], out var version)) continue;
+            if (!release.TryGetProperty("assets", out var assetsProp) || assetsProp.ValueKind != JsonValueKind.Array) continue;
 
+            var hasWindowsAsset = false;
             Uri? downloadUri = null;
             Uri? checksumUri = null;
             string? digestSha256 = null;
-            foreach (var asset in release.GetProperty("assets").EnumerateArray()) {
-                var name = asset.GetProperty("name").GetString();
+            foreach (var asset in assetsProp.EnumerateArray()) {
+                if (asset.ValueKind != JsonValueKind.Object) continue;
+                if (!asset.TryGetProperty("name", out var nameProp) || nameProp.ValueKind != JsonValueKind.String) continue;
+                var name = nameProp.GetString();
                 if (name == WindowsAssetName) {
+                    hasWindowsAsset = true;
                     if (asset.TryGetProperty("browser_download_url", out var urlProp)
+                        && urlProp.ValueKind == JsonValueKind.String
                         && Uri.TryCreate(urlProp.GetString(), UriKind.Absolute, out var parsed)
                         && IsHttpsUri(parsed)) {
                         downloadUri = parsed;
                     }
-                    if (asset.TryGetProperty("digest", out var digestProp)) {
+                    if (asset.TryGetProperty("digest", out var digestProp) && digestProp.ValueKind == JsonValueKind.String) {
                         var raw = digestProp.GetString();
                         if (raw != null && raw.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) {
                             digestSha256 = ParseSha256(raw["sha256:".Length..]);
@@ -168,16 +181,16 @@ public sealed class NativeSettings
                     }
                 } else if (name == WindowsChecksumAssetName) {
                     if (asset.TryGetProperty("browser_download_url", out var sumProp)
+                        && sumProp.ValueKind == JsonValueKind.String
                         && Uri.TryCreate(sumProp.GetString(), UriKind.Absolute, out var parsed)
                         && IsHttpsUri(parsed)) {
                         checksumUri = parsed;
                     }
                 }
             }
-            if (downloadUri == null && !release.GetProperty("assets").EnumerateArray().Any(a => a.GetProperty("name").GetString() == WindowsAssetName)) {
-                continue;
-            }
+            if (!hasWindowsAsset) continue;
             var pageUri = release.TryGetProperty("html_url", out var htmlProp)
+                && htmlProp.ValueKind == JsonValueKind.String
                 && Uri.TryCreate(htmlProp.GetString(), UriKind.Absolute, out var parsedPage)
                 && IsHttpsUri(parsedPage)
                 ? parsedPage
@@ -190,12 +203,18 @@ public sealed class NativeSettings
         return best;
     }
 
-    public static string? ParseSha256(string? text)
+    public static string? ParseSha256(string? text, string? expectedFileName = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var token = text.Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        if (token == null || !Regex.IsMatch(token, @"\A[0-9a-fA-F]{64}\z")) return null;
-        return token.ToLowerInvariant();
+        var firstLine = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(firstLine)) return null;
+        var parts = firstLine.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || !Regex.IsMatch(parts[0], @"\A[0-9a-fA-F]{64}\z")) return null;
+        if (expectedFileName != null && parts.Length >= 2) {
+            var fileName = parts[1].TrimStart('*');
+            if (!string.Equals(fileName, expectedFileName, StringComparison.Ordinal)) return null;
+        }
+        return parts[0].ToLowerInvariant();
     }
 
     public static bool VerifyFileSha256(string filePath, string expectedSha256)
@@ -246,21 +265,73 @@ public sealed class NativeSettings
         }
     }
 
-    public void OpenUpdate() { if (UpdatePage != null) Process.Start(new ProcessStartInfo(UpdatePage.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
+    public void SetReleaseStateForTesting(
+        WindowsReleaseInfo? release,
+        string? error = null,
+        bool isUpdating = false,
+        bool isChecking = false,
+        bool hasChecked = false)
+    {
+        AvailableVersion = release?.Version;
+        UpdatePage = release?.PageUri;
+        UpdateDownloadUri = release?.DownloadUri;
+        UpdateChecksumUri = release?.ChecksumUri;
+        UpdateDigestSha256 = release?.DigestSha256;
+        UpdateError = error;
+        IsUpdating = isUpdating;
+        IsChecking = isChecking;
+        HasChecked = hasChecked;
+        Changed?.Invoke();
+    }
+
+    public void OpenUpdate()
+    {
+        if (UpdatePage == null || !IsHttpsUri(UpdatePage)) return;
+        try {
+            Process.Start(new ProcessStartInfo(UpdatePage.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        } catch {
+            UpdateError = "update_install_failed";
+            Changed?.Invoke();
+        }
+    }
 
     private HttpClient CreateHttpClient(TimeSpan timeout)
     {
         var http = new HttpClient { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("CodexAccountSwitcher/" + Version);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("CodexSwitch/" + Version);
         return http;
     }
 
     private static bool IsHttpsUri(Uri uri) => string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
+    private static async Task<string> DownloadTextAsync(HttpClient http, Uri uri, long maxBytes)
+    {
+        using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsHttpsUri(finalUri)) {
+            throw new InvalidOperationException("Update checksum redirected to non-HTTPS URL.");
+        }
+        if (response.Content.Headers.ContentLength is long len && len > maxBytes) {
+            throw new InvalidOperationException("Update checksum exceeds size limit.");
+        }
+        await using var source = await response.Content.ReadAsStreamAsync();
+        using var memory = new MemoryStream();
+        var buffer = new byte[1024];
+        int read;
+        while ((read = await source.ReadAsync(buffer)) > 0) {
+            if (memory.Length + read > maxBytes) throw new InvalidOperationException("Update checksum exceeds size limit.");
+            memory.Write(buffer, 0, read);
+        }
+        return System.Text.Encoding.UTF8.GetString(memory.ToArray());
+    }
+
     private static async Task DownloadFileAsync(HttpClient http, Uri uri, string destinationPath, long maxBytes)
     {
         using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
+        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsHttpsUri(finalUri)) {
+            throw new InvalidOperationException("Update binary redirected to non-HTTPS URL.");
+        }
         if (response.Content.Headers.ContentLength is long len && len > maxBytes) {
             throw new InvalidOperationException("Update binary exceeds size limit.");
         }

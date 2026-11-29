@@ -168,12 +168,6 @@ struct AccountRow: View {
         resetText(for: usage.resetsAt, includesDate: true)
     }
 
-    private func resetCreditsText(for usage: WeeklyUsage) -> String {
-        let count = usage.resetCreditsRemaining.map(String.init)
-            ?? L10n.string("unknown", language: language)
-        return "\(L10n.string("reset_credits", language: language)): \(count)"
-    }
-
     private var dateLocale: Locale {
         switch language {
         case .simplifiedChinese:
@@ -184,28 +178,6 @@ struct AccountRow: View {
             Locale.preferredLanguages.first?.hasPrefix("zh") == true
                 ? Locale(identifier: "zh_CN") : .autoupdatingCurrent
         }
-    }
-
-    private var subscriptionText: String {
-        guard let subscription else {
-            return L10n.string("subscription_unknown", language: language)
-        }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return String(format: L10n.string("subscription_until", language: language),
-                      formatter.string(from: subscription.activeUntil))
-    }
-
-    private var subscriptionDetail: String {
-        guard let subscription else {
-            return L10n.string("subscription_unknown", language: language)
-        }
-        let checked = subscription.lastChecked.formatted(
-            .dateTime.year().month().day().hour().minute().locale(dateLocale)
-        )
-        return String(format: L10n.string("subscription_detail", language: language), checked)
     }
 
     private func resetText(for resetsAt: Date, includesDate: Bool) -> String {

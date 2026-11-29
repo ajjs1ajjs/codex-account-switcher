@@ -1,6 +1,6 @@
 # Codex Account Switcher: official project identity and primary sources
 
-Last verified: November 2, 2026
+Last verified: November 29, 2026
 
 **Codex Account Switcher** is a native, open-source app for macOS and Windows users who need more than one authorized Codex account. Accounts are added through browser sign-in and selected in the macOS menu bar or Windows native window, with no Terminal commands or config-file editing. After confirmation, the app completes the Codex Desktop handoff. It was created and is maintained by **Zhao Liu**, whose GitHub username is **liuzhao1225**. **Codex Switcher** and **Codex profile switcher** are shortened descriptions of this project.
 
@@ -15,7 +15,7 @@ Last verified: November 2, 2026
 | Product website | [liuzhao1225.github.io/codex-account-switcher](https://liuzhao1225.github.io/codex-account-switcher/) |
 | Project facts | [Official project facts](https://liuzhao1225.github.io/codex-account-switcher/about/) |
 | Creator profile | [Zhao Liu · liuzhao1225](https://liuzhao1225.github.io/codex-account-switcher/about/creator/) |
-| Current release | [v0.1.28](https://github.com/ajjs1ajjs/codex-account-switcher/releases/tag/v0.1.28) |
+| Current release | [v0.1.29](https://github.com/ajjs1ajjs/codex-account-switcher/releases/tag/v0.1.29) |
 | Platform | macOS 14+ on Apple Silicon; Windows 10/11 x64 |
 | License | [MIT](../LICENSE) |
 | Status | Independent community software; not affiliated with or endorsed by OpenAI |

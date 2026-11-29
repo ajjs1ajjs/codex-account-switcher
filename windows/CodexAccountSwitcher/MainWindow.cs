@@ -20,12 +20,17 @@ public sealed class MainWindow : Window
     private AccountRow? target;
     private string? localError;
     private bool closingForExit;
-    public bool IsBusy => client.State.IsMutating;
+    public bool IsBusy => client.State.IsMutating || native.IsUpdating;
     public string CurrentPage => page;
     private AccountSnapshot State => client.State;
     private string T(string key) => State.Text(key);
     private bool IsSimplifiedChinese() => State.Settings.Language == "simplifiedChinese"
         || (State.Settings.Language == "system" && CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
+    private CultureInfo DateCulture() => State.Settings.Language switch {
+        "simplifiedChinese" => CultureInfo.GetCultureInfo("zh-CN"),
+        "english" => CultureInfo.GetCultureInfo("en-US"),
+        _ => CultureInfo.CurrentCulture
+    };
     private string TOr(string key, string en, string zh)
     {
         var value = T(key);
@@ -33,8 +38,17 @@ public sealed class MainWindow : Window
     }
     private async Task InstallOrOpenUpdateAsync()
     {
-        if (native.CanInstallInApp) { await native.InstallUpdateAsync(); return; }
-        native.OpenUpdate();
+        try {
+            if (native.CanInstallInApp) { await native.InstallUpdateAsync(); return; }
+            native.OpenUpdate();
+        } catch (Exception ex) { localError = ex.Message; Render(); }
+    }
+    private async Task HandleSettingsUpdateActionAsync()
+    {
+        try {
+            if (native.UpdatePage != null) await InstallOrOpenUpdateAsync();
+            else await native.CheckUpdatesAsync();
+        } catch (Exception ex) { localError = ex.Message; Render(); }
     }
     private Brush B(string key) => (Brush)FindResource(key);
 
@@ -146,14 +160,24 @@ public sealed class MainWindow : Window
             var ver = native.AvailableVersion?.ToString(3) ?? native.Version;
             var labelText = native.IsUpdating
                 ? TOr("update_downloading", "Downloading & verifying v%@…", "正在下载并校验 v%@…").Replace("%@", ver)
-                : TOr("update_available", "Version %@ is available", "新版本 %@ 可用").Replace("%@", ver);
+                : TOr("update_available", "Version %@ available", "发现新版本 %@").Replace("%@", ver);
             var updateButton = Button(
-                TOr("update_action", "Update", "立即更新"),
-                async () => await InstallOrOpenUpdateAsync());
-            updateButton.IsEnabled = !IsBusy && !native.IsUpdating && !native.IsChecking;
+                TOr("update_action", "Update…", "立即更新"),
+                () => _ = InstallOrOpenUpdateAsync());
+            updateButton.IsEnabled = !IsBusy && !State.IsAddingAccount && !native.IsChecking;
             var banner = Pair(Text(labelText, 12, bold: true), updateButton);
             banner.Margin = new Thickness(16, 0, 16, 10);
             body.Children.Add(banner);
+            if (!native.IsUpdating && native.UpdateError != null && native.UpdatePage != null) {
+                var errorCopy = TOr(native.UpdateError, "Update download or install failed. You can open the release page.", "更新下载或安装失败，可打开发布页手动下载。");
+                var errorLabel = Text(errorCopy, 10.5, muted: true);
+                errorLabel.TextWrapping = TextWrapping.Wrap;
+                var fallback = Button(TOr("open_release_page", "Open Release Page", "打开发布页"), () => native.OpenUpdate());
+                fallback.Margin = new Thickness(8, 0, 0, 0);
+                var errorRow = Pair(errorLabel, fallback);
+                errorRow.Margin = new Thickness(16, 0, 16, 10);
+                body.Children.Add(errorRow);
+            }
         }
         var list = new StackPanel();
         foreach (var row in State.Accounts) {
@@ -216,7 +240,7 @@ public sealed class MainWindow : Window
         }
     }
 
-    private string Reset(DateTimeOffset date, bool includeDate = true) => T("resets") + " " + date.ToLocalTime().ToString(includeDate ? "MMM d HH:mm" : "HH:mm", CultureInfo.CurrentCulture);
+    private string Reset(DateTimeOffset date, bool includeDate = true) => T("resets") + " " + date.ToLocalTime().ToString(includeDate ? "MMM d HH:mm" : "HH:mm", DateCulture());
     private Grid UsageLine(string title, int percent, string? reset)
     {
         var grid = new Grid { Margin = new Thickness(0, 5, 0, 0) };
@@ -274,9 +298,9 @@ public sealed class MainWindow : Window
         } else if (native.IsChecking) {
             hintText = TOr("update_checking", "Checking for updates…", "正在检查更新…");
         } else if (native.UpdateError != null) {
-            hintText = TOr(native.UpdateError, "Update check or download failed. You can open the release page.", "检查或下载更新失败，可打开发布页手动下载。");
+            hintText = TOr(native.UpdateError, "Update download or install failed. You can open the release page.", "更新下载或安装失败，可打开发布页手动下载。");
         } else if (native.AvailableVersion != null) {
-            hintText = TOr("update_available", "Version %@ is available", "新版本 %@ 可用").Replace("%@", native.AvailableVersion.ToString(3));
+            hintText = TOr("update_available", "Version %@ available", "发现新版本 %@").Replace("%@", native.AvailableVersion.ToString(3));
         } else if (native.HasChecked) {
             hintText = TOr("update_up_to_date", "You are on the latest version.", "当前已是最新版本。");
         } else {
@@ -284,13 +308,13 @@ public sealed class MainWindow : Window
         }
         var hint = Text(hintText, 10.5, muted: true); hint.Margin = new Thickness(0, 0, 0, 12); hint.TextWrapping = TextWrapping.Wrap; settings.Children.Add(hint); settings.Children.Add(Rule());
         var buttonLabel = native.AvailableVersion != null
-            ? TOr("update_action", "Update", "立即更新")
+            ? TOr("update_action", "Update…", "立即更新")
             : T("check_for_updates");
-        var check = Button(buttonLabel, async () => { if (native.UpdatePage != null) await InstallOrOpenUpdateAsync(); else await native.CheckUpdatesAsync(); });
-        check.IsEnabled = !native.IsChecking && !native.IsUpdating;
+        var check = Button(buttonLabel, () => _ = HandleSettingsUpdateActionAsync());
+        check.IsEnabled = !IsBusy && !State.IsAddingAccount && !native.IsChecking;
         var version = Pair(Text(T("current_version").Replace("%@", native.Version), 12), check); version.Margin = new Thickness(0, 12, 0, 0); settings.Children.Add(version);
         if (native.UpdateError != null && native.UpdatePage != null) {
-            var fallback = Button(TOr("open_release_page", "Open release page", "打开发布页"), () => native.OpenUpdate(), left: true);
+            var fallback = Button(TOr("open_release_page", "Open Release Page", "打开发布页"), () => native.OpenUpdate(), left: true);
             fallback.Margin = new Thickness(0, 8, 0, 0);
             settings.Children.Add(fallback);
         }

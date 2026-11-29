@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-const repository = 'liuzhao1225/codex-account-switcher';
+const repository = 'ajjs1ajjs/codex-account-switcher';
 const dmg = 'Codex-Account-Switcher-macos-arm64.dmg';
 
 export function latestMacRelease(releases) {

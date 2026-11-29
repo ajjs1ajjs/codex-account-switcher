@@ -204,6 +204,15 @@ jobs:
             hdiutil detach "$mount_point"
             mount_attached=false
           else
+            mount_point="$RUNNER_TEMP/dmg-mount"
+            mount_attached=false
+            cleanup_adhoc() {
+              if [[ "$mount_attached" == true ]]; then
+                hdiutil detach "$mount_point" >/dev/null 2>&1 || true
+              fi
+            }
+            trap cleanup_adhoc EXIT
+
             export CODESIGN_IDENTITY="-"
             app_path=$(./scripts/package-local-app.sh | tail -n 1)
             mkdir -p "$dmg_root"
@@ -215,6 +224,27 @@ jobs:
               -srcfolder "$dmg_root" \
               -format UDZO \
               "$artifact"
+
+            mkdir -p "$mount_point"
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$artifact"
+            mount_attached=true
+            mounted_app="$mount_point/Codex Switch.app"
+            test -d "$mounted_app"
+            mounted_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mounted_app/Contents/Info.plist")
+            test "$mounted_version" = "$RELEASE_VERSION"
+            mounted_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$mounted_app/Contents/Info.plist")
+            test "$mounted_build" = "$RELEASE_VERSION"
+            mounted_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$mounted_app/Contents/Info.plist")
+            test "$mounted_name" = "Codex Switch"
+            mounted_icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$mounted_app/Contents/Info.plist")
+            test "$mounted_icon" = "AppIcon"
+            test -s "$mounted_app/Contents/Resources/AppIcon.icns"
+            file "$mounted_app/Contents/Resources/AppIcon.icns" | grep -q 'Mac OS X icon'
+            test -s "$mounted_app/Contents/Resources/LICENSE.txt"
+            test -s "$mount_point/LICENSE.txt"
+            codesign --verify --deep --strict --verbose=4 "$mounted_app"
+            hdiutil detach "$mount_point"
+            mount_attached=false
           fi
 
           (

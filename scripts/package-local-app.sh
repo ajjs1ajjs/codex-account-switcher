@@ -6,7 +6,7 @@ SCRIPT_DIR=${0:A:h}
 PROJECT_DIR=${SCRIPT_DIR:h}
 RESOURCE_BUNDLE="CodexAccountSwitcher_CodexAccountSwitcher.bundle"
 APP_ICON="$PROJECT_DIR/assets/AppIcon.icns"
-APP_VERSION=${RELEASE_VERSION:-0.1.28}
+APP_VERSION=${RELEASE_VERSION:-0.1.29}
 CODESIGN_IDENTITY=${CODESIGN_IDENTITY:--}
 
 cd "$PROJECT_DIR"
@@ -17,7 +17,7 @@ fi
 
 swift build "${BUILD_ARGUMENTS[@]}"
 BUILD_DIR=$(swift build "${BUILD_ARGUMENTS[@]}" --show-bin-path)
-APP_DIR="$BUILD_DIR/Codex Account Switcher.app"
+APP_DIR="$BUILD_DIR/Codex Switch.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
