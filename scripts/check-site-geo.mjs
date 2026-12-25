@@ -3,9 +3,10 @@ import path from "node:path";
 
 const root = process.cwd();
 const siteRoot = path.join(root, "site");
-const baseURL = "https://liuzhao1225.github.io/codex-account-switcher/";
+const baseURL = "https://ajjs1ajjs.github.io/codex-account-switcher/";
 const llmsURL = `${baseURL}llms.txt`;
-const latestDMGURL = "https://github.com/liuzhao1225/codex-account-switcher/releases/latest/download/Codex-Account-Switcher-macos-arm64.dmg";
+const latestEXEURL = "https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest/download/Codex-Account-Switcher-windows-x64.exe";
+const latestDMGURL = "https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest/download/Codex-Account-Switcher-macos-arm64.dmg";
 const errors = [];
 const pages = new Map();
 const citation = fs.readFileSync(path.join(root, "CITATION.cff"), "utf8");
@@ -179,8 +180,10 @@ for (const file of htmlFiles) {
     if (target && !fs.existsSync(target)) fail(`${relative}: broken internal link ${match[1]}`);
   }
 
-  for (const match of html.matchAll(/https:\/\/github\.com\/liuzhao1225\/codex-account-switcher\/releases\/[^"'\s<]+\.dmg/g)) {
-    if (match[0] !== latestDMGURL) fail(`${relative}: release download must use ${latestDMGURL}`);
+  for (const match of html.matchAll(/https:\/\/github\.com\/[\w-]+\/codex-account-switcher\/releases\/[^"'\s<]+\.(dmg|exe)(?:\.sha256)?(?=["'\s<]|$)/g)) {
+    const download = match[1] === "dmg" ? latestDMGURL : latestEXEURL;
+    const expected = match[0].endsWith(".sha256") ? `${download}.sha256` : download;
+    if (match[0] !== expected) fail(`${relative}: release download must use ${expected}`);
   }
 }
 
