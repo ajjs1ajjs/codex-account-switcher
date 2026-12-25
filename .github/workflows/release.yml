@@ -1,9 +1,8 @@
 name: Release
 
+# macOS releases are built on the owner's Mac (scripts/package-dmg.sh).
+# This workflow is a manual fallback only.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:

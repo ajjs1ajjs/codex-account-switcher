@@ -26,7 +26,8 @@ test('one tag must match both platform versions and all package metadata', () =>
 test('publication waits for both builds and only the unified workflow publishes', () => {
   const release = fs.readFileSync('.github/workflows/release.yml', 'utf8');
   const windows = fs.readFileSync('.github/workflows/windows.yml', 'utf8');
-  assert.match(release, /tags:\s*\n\s*- "v\*"/);
+  // macOS is built locally: pushing a tag must not start a macOS runner.
+  assert.doesNotMatch(release, /^\s*(push|tags):/m);
   assert.match(release, /needs: \[validate, macos, windows\]/);
   assert.match(release, /verify-release-artifacts\.mjs/);
   assert.match(release, /--draft --verify-tag/);

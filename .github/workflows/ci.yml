@@ -15,6 +15,7 @@ on:
       - "scripts/package-windows.ps1"
       - "scripts/generate-windows-icons.py"
       - ".github/workflows/windows.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,6 +32,8 @@ jobs:
         run: node --test scripts/tests/*.test.mjs
 
   test:
+    # macOS tests run on the owner's Mac; start this job by hand only when needed.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
 
     steps:
