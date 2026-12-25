@@ -8,20 +8,21 @@ enum LaunchAtLoginState: Equatable {
     case disabled
     case enabled
     case requiresApproval
-    case unavailable
 
-    init(status: SMAppService.Status) {
+    /// `status` only describes a registration made by earlier versions. `.notFound` is normal after
+    /// an update of an ad-hoc signed app, so it just means "off".
+    init(status: SMAppService.Status, agentEnabled: Bool) {
+        if agentEnabled {
+            self = .enabled
+            return
+        }
         switch status {
-        case .notRegistered:
-            self = .disabled
         case .enabled:
             self = .enabled
         case .requiresApproval:
             self = .requiresApproval
-        case .notFound:
-            self = .unavailable
-        @unknown default:
-            self = .unavailable
+        default:
+            self = .disabled
         }
     }
 
@@ -50,21 +51,32 @@ final class AppModel: AccountController, @MainActor ObservableObject {
 
     var launchesAtLogin: Bool { launchAtLoginState.isOn }
     var launchAtLoginRequiresApproval: Bool { launchAtLoginState == .requiresApproval }
-    var launchAtLoginUnavailable: Bool { launchAtLoginState == .unavailable }
 
+    // `launchctl` is a separate process and waiting for it spins the run loop, so keep it off the main thread.
     func refreshLaunchAtLoginStatus() {
-        launchAtLoginState = LaunchAtLoginState(status: SMAppService.mainApp.status)
+        let agent = LoginAgent.current
+        Task {
+            let enabled = await Task.detached { agent.isEnabled }.value
+            launchAtLoginState = LaunchAtLoginState(status: SMAppService.mainApp.status, agentEnabled: enabled)
+        }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
-        } catch {
-            visibleError = OperationError(stage: nil, titleKey: "operation_failed", messageKey: nil,
-                                          message: error.localizedDescription, underlyingDescription: nil)
+        let agent = LoginAgent.current
+        Task {
+            do {
+                // Drop the registration of earlier versions, so that the app does not start twice.
+                let status = SMAppService.mainApp.status
+                if status == .enabled || status == .requiresApproval {
+                    try await SMAppService.mainApp.unregister()
+                }
+                try await Task.detached { try agent.setEnabled(enabled) }.value
+            } catch {
+                visibleError = OperationError(stage: nil, titleKey: "operation_failed", messageKey: nil,
+                                              message: error.localizedDescription, underlyingDescription: nil)
+            }
+            refreshLaunchAtLoginStatus()
         }
-        refreshLaunchAtLoginStatus()
     }
 
     func openLoginItemsSettings() { SMAppService.openSystemSettingsLoginItems() }

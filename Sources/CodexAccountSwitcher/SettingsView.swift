@@ -22,15 +22,12 @@ struct SettingsView: View {
                     set: { model.setLaunchAtLogin($0) }
                 ))
             }
-            if model.launchAtLoginRequiresApproval || model.launchAtLoginUnavailable {
+            if model.launchAtLoginRequiresApproval {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(model.text(model.launchAtLoginRequiresApproval
-                        ? "launch_at_login_requires_approval" : "launch_at_login_unavailable"))
+                    Text(model.text("launch_at_login_requires_approval"))
                         .foregroundStyle(.orange)
-                    if model.launchAtLoginRequiresApproval {
-                        Button(model.text("open_system_settings")) { model.openLoginItemsSettings() }
-                            .buttonStyle(.link)
-                    }
+                    Button(model.text("open_system_settings")) { model.openLoginItemsSettings() }
+                        .buttonStyle(.link)
                 }
                 .modifier(SettingsDetail())
             }
