@@ -130,20 +130,24 @@ private func testCredential(
 struct CoreChecks {
     @MainActor static func main() async throws {
         try require(
-            LaunchAtLoginState(status: .notRegistered) == .disabled,
+            LaunchAtLoginState(status: .notRegistered, agentEnabled: false) == .disabled,
             "not-registered launch-at-login state"
         )
         try require(
-            LaunchAtLoginState(status: .enabled) == .enabled,
+            LaunchAtLoginState(status: .enabled, agentEnabled: false) == .enabled,
             "enabled launch-at-login state"
         )
         try require(
-            LaunchAtLoginState(status: .requiresApproval) == .requiresApproval,
+            LaunchAtLoginState(status: .requiresApproval, agentEnabled: false) == .requiresApproval,
             "approval-required launch-at-login state"
         )
         try require(
-            LaunchAtLoginState(status: .notFound) == .unavailable,
-            "unavailable launch-at-login state"
+            LaunchAtLoginState(status: .notFound, agentEnabled: false) == .disabled,
+            "not-found launch-at-login state"
+        )
+        try require(
+            LaunchAtLoginState(status: .notFound, agentEnabled: true) == .enabled,
+            "agent launch-at-login state"
         )
 
         let weekly = try WeeklyUsageNormalizer.normalize([
