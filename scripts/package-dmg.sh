@@ -14,6 +14,17 @@ if [[ -z "${SDKROOT:-}" && "$(xcode-select -p)" == */CommandLineTools ]]; then
 fi
 
 export RELEASE_VERSION=$VERSION SWIFT_BUILD_ARCH=arm64 CODESIGN_IDENTITY=-
+
+# The update feed is signed with a key kept in this Mac's Keychain. Stop before building
+# if it is missing or does not match the public key compiled into the app.
+sparkle=.build/artifacts/sparkle/Sparkle/bin
+key_account=codex-account-switcher
+swift package resolve >/dev/null
+if [[ "$("$sparkle/generate_keys" --account "$key_account" -p)" != "$(<scripts/sparkle-public-key.txt)" ]]; then
+    echo "No Sparkle key for scripts/sparkle-public-key.txt in the Keychain (account $key_account)." >&2
+    exit 1
+fi
+
 artifact=.build/artifacts/Codex-Account-Switcher-macos-arm64.dmg
 work=$(mktemp -d)
 mount_point="$work/mount"
@@ -39,3 +50,14 @@ hdiutil detach "$mount_point"
 
 (cd "${artifact:h}" && shasum -a 256 "${artifact:t}" > "${artifact:t}.sha256")
 cat "$artifact.sha256"
+
+repository=https://github.com/ajjs1ajjs/codex-account-switcher
+mkdir "$work/feed"
+cp "$artifact" "$work/feed/"
+"$sparkle/generate_appcast" --account "$key_account" \
+    --download-url-prefix "$repository/releases/download/v$VERSION/" \
+    --full-release-notes-url "$repository/releases/tag/v$VERSION" \
+    --maximum-deltas 0 -o "${artifact:h}/appcast.xml" "$work/feed"
+node -e 'import("./scripts/prepare-macos-feed.mjs").then(m => m.validateMacFeed(require("fs").readFileSync(process.argv[1], "utf8"), process.argv[2]))' \
+    "${artifact:h}/appcast.xml" "v$VERSION"
+echo "${artifact:h}/appcast.xml"

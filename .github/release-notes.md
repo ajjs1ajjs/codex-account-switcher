@@ -1,4 +1,4 @@
 ## English
 
-- **Launch at Login on macOS works again**: the app now uses a LaunchAgent. Builds without an Apple certificate get a new code signature with every release, so macOS could refuse the previous registration. After updating, turn **Launch at Login** on again in Settings.
+- **Automatic updates on macOS work**: this fork now signs its own update feed and ships it with each release. Earlier versions cannot update themselves — install this DMG by hand once (and run `xattr -cr "/Applications/Codex Switch.app"`).
 - **Windows**: no functional changes; rebuilt with the unified version.

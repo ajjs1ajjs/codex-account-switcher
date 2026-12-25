@@ -59,7 +59,7 @@ OpenAI's official account switcher currently applies to ChatGPT on the web and [
 
 ## Download
 
-[Latest version v0.1.30](https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest) includes both macOS and Windows packages with SHA-256 checksums.
+[Latest version v0.1.31](https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest) includes both macOS and Windows packages with SHA-256 checksums.
 
 | Platform | Requirements | Download and install |
 | --- | --- | --- |
