@@ -9,10 +9,12 @@ public struct AccountProfile: Codable, Identifiable, Equatable, Hashable, Sendab
     public var accountID: String?
     public let createdAt: Date
     public var lastUsedAt: Date?
+    public var label: String?
 
-    public init(id: UUID, displayName: String, email: String?, accountID: String?, createdAt: Date, lastUsedAt: Date? = nil) {
+    public init(id: UUID, displayName: String, email: String?, accountID: String?, createdAt: Date, lastUsedAt: Date? = nil, label: String? = nil) {
         self.id = id; self.displayName = displayName; self.email = email
         self.accountID = accountID; self.createdAt = createdAt; self.lastUsedAt = lastUsedAt
+        self.label = label
     }
 
     public var initials: String {
@@ -39,6 +41,7 @@ public enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
     case system
     case english
     case simplifiedChinese
+    case ukrainian
 
     public var id: String { rawValue }
 }
@@ -55,7 +58,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showsMenuBarPercentage: Bool
     public var showsFiveHourUsage: Bool
     public var statusBarUsageWindow: StatusBarUsageWindow
-    public var autoResetEnabled: Bool
 
     public static let `default` = AppSettings(
         language: .system,
@@ -68,14 +70,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         language: AppLanguage,
         showsMenuBarPercentage: Bool = true,
         showsFiveHourUsage: Bool = false,
-        statusBarUsageWindow: StatusBarUsageWindow = .fiveHour,
-        autoResetEnabled: Bool = false
+        statusBarUsageWindow: StatusBarUsageWindow = .fiveHour
     ) {
         self.language = language
         self.showsMenuBarPercentage = showsMenuBarPercentage
         self.showsFiveHourUsage = showsFiveHourUsage
         self.statusBarUsageWindow = statusBarUsageWindow
-        self.autoResetEnabled = autoResetEnabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -93,9 +93,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
             StatusBarUsageWindow.self,
             forKey: .statusBarUsageWindow
         ) ?? .fiveHour
-        autoResetEnabled = try container.decodeIfPresent(
-            Bool.self, forKey: .autoResetEnabled
-        ) ?? false
     }
 }
 
@@ -105,22 +102,19 @@ public struct WeeklyUsage: Codable, Equatable, Sendable {
     public let fiveHourRemainingPercent: Int?
     public let fiveHourResetsAt: Date?
     public let resetCreditsRemaining: Int?
-    public let resetCredits: [BankedResetCredit]?
 
     public init(
         remainingPercent: Int,
         resetsAt: Date,
         fiveHourRemainingPercent: Int? = nil,
         fiveHourResetsAt: Date? = nil,
-        resetCreditsRemaining: Int? = nil,
-        resetCredits: [BankedResetCredit]? = nil
+        resetCreditsRemaining: Int? = nil
     ) {
         self.remainingPercent = remainingPercent
         self.resetsAt = resetsAt
         self.fiveHourRemainingPercent = fiveHourRemainingPercent
         self.fiveHourResetsAt = fiveHourResetsAt
         self.resetCreditsRemaining = resetCreditsRemaining
-        self.resetCredits = resetCredits
     }
 }
 

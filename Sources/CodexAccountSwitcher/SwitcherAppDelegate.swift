@@ -5,7 +5,6 @@ import Combine
 final class SwitcherAppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel.live()
     let updater = AppUpdater()
-    let tiboForecast = TiboForecastModel()
 
     private var modelObservation: AnyCancellable?
     private var wakeObservation: AnyCancellable?

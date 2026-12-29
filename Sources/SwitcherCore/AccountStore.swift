@@ -56,8 +56,10 @@ public actor AccountStore: AccountStoring {
                 directoryHint: .isDirectory
             )
         }
+        let rawCodexHome = ProcessInfo.processInfo.environment["CODEX_HOME"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         self.activeHomeURL = activeHomeURL
-            ?? ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? (rawCodexHome.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) })
             ?? fileManager.homeDirectoryForCurrentUser.appending(path: ".codex", directoryHint: .isDirectory)
     }
 
@@ -65,42 +67,6 @@ public actor AccountStore: AccountStoring {
     private var settingsURL: URL { baseURL.appending(path: "settings.json") }
     private var usageCacheURL: URL { baseURL.appending(path: "usage-cache.json") }
     private var profilesURL: URL { baseURL.appending(path: "accounts", directoryHint: .isDirectory) }
-    public nonisolated var resetExpiryLogURL: URL { baseURL.appending(path: "reset-expiry-experiment.jsonl") }
-
-    func loadResetExpiryLog() throws -> [ResetExpiryEvent] {
-        try prepareDirectories()
-        guard fileManager.fileExists(atPath: resetExpiryLogURL.path) else { return [] }
-        return try readChecked(resetExpiryLogURL).split(separator: 0x0A).map {
-            try Self.decoder.decode(ResetExpiryEvent.self, from: Data($0))
-        }
-    }
-
-    func appendResetExpiryLog(_ events: [ResetExpiryEvent]) throws {
-        try prepareDirectories()
-        try checkPath(resetExpiryLogURL)
-        if !fileManager.fileExists(atPath: resetExpiryLogURL.path) {
-            try secureAtomicWrite(Data(), to: resetExpiryLogURL)
-        }
-        try restrictPermissions(resetExpiryLogURL, directory: false)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
-        var bytes = Data()
-        for event in events {
-            bytes.append(try encoder.encode(event))
-            bytes.append(0x0A)
-        }
-        let handle = try FileHandle(forWritingTo: resetExpiryLogURL)
-        do {
-            try handle.seekToEnd()
-            try handle.write(contentsOf: bytes)
-            try handle.synchronize()
-        } catch {
-            try? handle.close()
-            throw error
-        }
-        try handle.close()
-    }
 
     public func loadRegistry() throws -> AccountRegistry {
         try prepareDirectories()
@@ -286,11 +252,6 @@ public actor AccountStore: AccountStoring {
         guard current.accounts.contains(where: { $0.id == id }) else {
             throw AccountStoreError.profileNotFound
         }
-        var cache = try loadUsageCache()
-        if cache.entries.contains(where: { $0.profileID == id }) {
-            cache.entries.removeAll(where: { $0.profileID == id })
-            try saveUsageCache(cache)
-        }
         let original = current
         current.accounts.removeAll(where: { $0.id == id })
         try saveRegistry(current)
@@ -306,6 +267,41 @@ public actor AccountStore: AccountStoring {
                 ])
             }
             throw removalError
+        }
+        var cache = try loadUsageCache()
+        if cache.entries.contains(where: { $0.profileID == id }) {
+            cache.entries.removeAll(where: { $0.profileID == id })
+            try? saveUsageCache(cache)
+        }
+    }
+
+    public func updateProfileLabel(id: UUID, label: String?) throws -> AccountRegistry {
+        var current = try loadRegistry()
+        guard let index = current.accounts.firstIndex(where: { $0.id == id }) else {
+            throw AccountStoreError.profileNotFound
+        }
+        let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        current.accounts[index].label = (trimmed?.isEmpty == false) ? trimmed : nil
+        try saveRegistry(current)
+        return current
+    }
+
+    public func replaceProfileCredential(id: UUID, from sourceHome: URL) throws {
+        let current = try loadRegistry()
+        guard current.accounts.contains(where: { $0.id == id }) else {
+            throw AccountStoreError.profileNotFound
+        }
+        let source = sourceHome.appending(path: "auth.json")
+        guard fileManager.fileExists(atPath: source.path) else {
+            throw AccountStoreError.targetCredentialMissing
+        }
+        let bytes = try readChecked(source)
+        let profileAuth = profileHome(id: id).appending(path: "auth.json")
+        try secureAtomicWrite(bytes, to: profileAuth)
+        if current.activeAccountID == id {
+            try checkPath(activeHomeURL)
+            try fileManager.createDirectory(at: activeHomeURL, withIntermediateDirectories: true)
+            try secureAtomicWrite(bytes, to: activeHomeURL.appending(path: "auth.json"))
         }
     }
 
@@ -394,6 +390,33 @@ public actor AccountStore: AccountStoring {
         #if os(Windows)
         let error = switcher_check_path(path.path)
         guard error == 0 else { throw windowsError(error) }
+        #elseif canImport(Darwin)
+        let normalizedTarget = path.standardizedFileURL.path
+        let roots = [baseURL, legacyBaseURL, activeHomeURL]
+            .compactMap { $0?.standardizedFileURL.path }
+        let matchedRoot = roots.first { root in
+            normalizedTarget == root || normalizedTarget.hasPrefix(root + "/")
+        }
+        var candidates: [String] = []
+        if let root = matchedRoot {
+            candidates.append(root)
+            if normalizedTarget.count > root.count {
+                let relative = String(normalizedTarget.dropFirst(root.count + 1))
+                var current = root
+                for component in relative.split(separator: "/") {
+                    current += "/" + component
+                    candidates.append(current)
+                }
+            }
+        } else {
+            candidates.append(normalizedTarget)
+        }
+        for candidate in candidates {
+            var info = stat()
+            if Darwin.lstat(candidate, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK {
+                throw POSIXError(.ELOOP)
+            }
+        }
         #endif
     }
 

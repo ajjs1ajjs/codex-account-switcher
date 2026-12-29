@@ -4,7 +4,6 @@ import SwiftUI
 struct AccountRow: View {
     let account: AccountProfile
     let usageState: UsageViewState
-    let subscription: SubscriptionSnapshot?
     let isActive: Bool
     let language: AppLanguage
     let showsFiveHourUsage: Bool
@@ -28,6 +27,16 @@ struct AccountRow: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .help(accountTitle)
+                    if let label = account.label, !label.isEmpty {
+                        Text(verbatim: label)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Spacer(minLength: 4)
                     if let usage = usageState.displayedUsage, !showsFiveHourUsage {
                         Text(resetText(for: usage))
@@ -169,14 +178,13 @@ struct AccountRow: View {
     }
 
     private var dateLocale: Locale {
-        switch language {
+        switch L10n.resolvedLanguage(language) {
         case .simplifiedChinese:
             Locale(identifier: "zh_CN")
-        case .english:
-            Locale(identifier: "en_US")
-        case .system:
-            Locale.preferredLanguages.first?.hasPrefix("zh") == true
-                ? Locale(identifier: "zh_CN") : .autoupdatingCurrent
+        case .ukrainian:
+            Locale(identifier: "uk_UA")
+        case .english, .system:
+            language == .english ? Locale(identifier: "en_US") : .autoupdatingCurrent
         }
     }
 
@@ -197,12 +205,18 @@ private struct UsageBar: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.12))
                 Capsule()
-                    .fill(Color.accentColor)
+                    .fill(barColor)
                     .frame(width: geometry.size.width * fraction)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 3)
+    }
+
+    private var barColor: Color {
+        if remainingPercent <= 5 { return .red }
+        if remainingPercent <= 20 { return .orange }
+        return .accentColor
     }
 
     private var fraction: CGFloat {

@@ -4,6 +4,11 @@ name: Release
 # This workflow is a manual fallback only.
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.32; defaults to ref)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -25,18 +31,21 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          version=$(node scripts/validate-release-tag.mjs "$GITHUB_REF_NAME")
-          git fetch origin main
-          test "$(git rev-parse HEAD)" = "$(git rev-parse $GITHUB_REF_NAME^{commit})"
+          target_tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          version=$(node scripts/validate-release-tag.mjs "$target_tag")
+          git fetch origin main --tags
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$target_tag^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq "$GITHUB_REF_NAME" <<< "$tags"; then
-            echo "Release $GITHUB_REF_NAME already exists; refusing to replace it." >&2
+          if grep -Fxq "$target_tag" <<< "$tags"; then
+            echo "Release $target_tag already exists; refusing to replace it." >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$target_tag" >> "$GITHUB_OUTPUT"
       - name: Check release routing and site metadata
         run: |
           node --test scripts/tests/*.test.mjs
@@ -52,7 +61,7 @@ jobs:
     env:
       SWIFT_BUILD_ARCH: arm64
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate release toolchain
@@ -299,6 +308,7 @@ jobs:
       - name: Verify platform packages and publish together
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           files=(
@@ -308,13 +318,13 @@ jobs:
             dist/Codex-Account-Switcher-windows-x64.exe.sha256
           )
           if [[ -f dist/appcast.xml ]]; then
-            node scripts/verify-release-artifacts.mjs dist "$GITHUB_REF_NAME"
+            node scripts/verify-release-artifacts.mjs dist "$RELEASE_TAG"
             files+=(dist/appcast.xml)
           else
             (cd dist && sha256sum -c Codex-Account-Switcher-macos-arm64.dmg.sha256 Codex-Account-Switcher-windows-x64.exe.sha256)
           fi
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$RELEASE_TAG" \
             "${files[@]}" \
-            --title "$GITHUB_REF_NAME" --notes-file .github/release-notes.md \
+            --title "$RELEASE_TAG" --notes-file .github/release-notes.md \
             --draft --verify-tag
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          gh release edit "$RELEASE_TAG" --draft=false --latest

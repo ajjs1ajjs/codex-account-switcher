@@ -80,12 +80,4 @@ final class AppModel: AccountController, @MainActor ObservableObject {
     }
 
     func openLoginItemsSettings() { SMAppService.openSystemSettingsLoginItems() }
-
-    func revealResetExpiryLog() {
-        if FileManager.default.fileExists(atPath: resetExpiryLogURL.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([resetExpiryLogURL])
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([resetExpiryLogURL.deletingLastPathComponent()])
-        }
-    }
 }

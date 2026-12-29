@@ -2,12 +2,15 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using CodexAccountSwitcher.Core;
 using Microsoft.Win32;
 
 namespace CodexAccountSwitcher;
@@ -28,14 +31,34 @@ public sealed class NativeSettings
     private const string WindowsChecksumAssetName = WindowsAssetName + ".sha256";
     private const long MaxInstallerBytes = 512L * 1024 * 1024;
     private const long MaxChecksumBytes = 4096;
+    private static readonly string[] AllowedUpdateHosts = {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    };
+
+    private EntityTagHeaderValue? releasesEtag;
 
     public string Version => typeof(NativeSettings).Assembly.GetName().Version!.ToString(3);
     public bool LaunchAtLogin {
-        get { using var key = Registry.CurrentUser.OpenSubKey(Run); return key?.GetValue("CodexAccountSwitcher") is string; }
-        set { using var key = Registry.CurrentUser.CreateSubKey(Run);
-            if (value) key.SetValue("CodexAccountSwitcher", "\"" + Environment.ProcessPath + "\" --background");
-            else key.DeleteValue("CodexAccountSwitcher", false); }
+        get {
+            using var key = Registry.CurrentUser.OpenSubKey(Run);
+            return IsLaunchCommandCurrent(key?.GetValue("CodexAccountSwitcher") as string, Environment.ProcessPath);
+        }
+        set {
+            using var key = Registry.CurrentUser.CreateSubKey(Run);
+            if (value) key.SetValue("CodexAccountSwitcher", ExpectedLaunchCommand(Environment.ProcessPath));
+            else key.DeleteValue("CodexAccountSwitcher", false);
+        }
     }
+    public static string ExpectedLaunchCommand(string? processPath) => "\"" + (processPath ?? "") + "\" --background";
+    public static bool IsLaunchCommandCurrent(string? value, string? processPath)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(processPath)) return false;
+        return string.Equals(value.Trim(), ExpectedLaunchCommand(processPath), StringComparison.OrdinalIgnoreCase);
+    }
+
     public bool AutomaticallyCheckUpdates {
         get { using var key = Registry.CurrentUser.OpenSubKey(Key); return key?.GetValue("AutomaticallyCheckUpdates") is not int number || number != 0; }
         set { using var key = Registry.CurrentUser.CreateSubKey(Key); key.SetValue("AutomaticallyCheckUpdates", value ? 1 : 0); }
@@ -61,8 +84,20 @@ public sealed class NativeSettings
             using var http = CreateHttpClient(TimeSpan.FromSeconds(15));
             WindowsReleaseInfo? latest = null;
             for (var page = 1; ; page++) {
-                using var document = JsonDocument.Parse(await http.GetStringAsync(
-                    "https://api.github.com/repos/ajjs1ajjs/codex-account-switcher/releases?per_page=100&page=" + page));
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    "https://api.github.com/repos/ajjs1ajjs/codex-account-switcher/releases?per_page=100&page=" + page);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                if (page == 1 && releasesEtag != null) request.Headers.IfNoneMatch.Add(releasesEtag);
+                using var response = await http.SendAsync(request);
+                if (page == 1 && response.StatusCode == HttpStatusCode.NotModified) {
+                    HasChecked = true;
+                    return;
+                }
+                response.EnsureSuccessStatusCode();
+                if (page == 1 && response.Headers.ETag != null) releasesEtag = response.Headers.ETag;
+                var body = await response.Content.ReadAsStringAsync();
+                using var document = JsonDocument.Parse(body);
                 var candidate = LatestWindowsRelease(document.RootElement);
                 if (candidate != null && (latest == null || candidate.Version > latest.Version)) latest = candidate;
                 if (document.RootElement.GetArrayLength() < 100) break;
@@ -88,7 +123,7 @@ public sealed class NativeSettings
     public async Task<bool> InstallUpdateAsync()
     {
         if (IsUpdating || IsChecking) return false;
-        if (UpdateDownloadUri == null || !IsHttpsUri(UpdateDownloadUri) || (UpdateDigestSha256 == null && UpdateChecksumUri == null)) {
+        if (UpdateDownloadUri == null || !IsAllowedUpdateUri(UpdateDownloadUri) || (UpdateDigestSha256 == null && UpdateChecksumUri == null)) {
             UpdateError = "update_install_failed"; Changed?.Invoke(); return false;
         }
         var currentExe = Environment.ProcessPath;
@@ -102,9 +137,13 @@ public sealed class NativeSettings
         var stagedPath = currentExe + ".new";
         var succeeded = false;
         try {
+            SecureFiles.RejectLinks(currentExe);
+            SecureFiles.RejectLinks(stagedPath);
+            SecureFiles.RejectLinks(currentExe + ".old");
+
             using var http = CreateHttpClient(TimeSpan.FromMinutes(10));
             var expectedSha256 = UpdateDigestSha256;
-            if (expectedSha256 == null && UpdateChecksumUri != null && IsHttpsUri(UpdateChecksumUri)) {
+            if (expectedSha256 == null && UpdateChecksumUri != null && IsAllowedUpdateUri(UpdateChecksumUri)) {
                 var sumText = await DownloadTextAsync(http, UpdateChecksumUri, MaxChecksumBytes);
                 expectedSha256 = ParseSha256(sumText, WindowsAssetName);
             }
@@ -130,12 +169,15 @@ public sealed class NativeSettings
             succeeded = true;
             ShutdownForUpdate?.Invoke();
             return true;
+        } catch (UnauthorizedAccessException) {
+            if (!succeeded) UpdateError = "update_install_permission_denied";
+            return false;
         } catch (Exception) {
             if (!succeeded) UpdateError = "update_install_failed";
             return false;
         } finally {
             TryDeleteFile(stagedPath);
-            IsUpdating = false;
+            if (!succeeded) IsUpdating = false;
             Changed?.Invoke();
         }
     }
@@ -170,7 +212,7 @@ public sealed class NativeSettings
                     if (asset.TryGetProperty("browser_download_url", out var urlProp)
                         && urlProp.ValueKind == JsonValueKind.String
                         && Uri.TryCreate(urlProp.GetString(), UriKind.Absolute, out var parsed)
-                        && IsHttpsUri(parsed)) {
+                        && IsAllowedUpdateUri(parsed)) {
                         downloadUri = parsed;
                     }
                     if (asset.TryGetProperty("digest", out var digestProp) && digestProp.ValueKind == JsonValueKind.String) {
@@ -183,7 +225,7 @@ public sealed class NativeSettings
                     if (asset.TryGetProperty("browser_download_url", out var sumProp)
                         && sumProp.ValueKind == JsonValueKind.String
                         && Uri.TryCreate(sumProp.GetString(), UriKind.Absolute, out var parsed)
-                        && IsHttpsUri(parsed)) {
+                        && IsAllowedUpdateUri(parsed)) {
                         checksumUri = parsed;
                     }
                 }
@@ -192,7 +234,7 @@ public sealed class NativeSettings
             var pageUri = release.TryGetProperty("html_url", out var htmlProp)
                 && htmlProp.ValueKind == JsonValueKind.String
                 && Uri.TryCreate(htmlProp.GetString(), UriKind.Absolute, out var parsedPage)
-                && IsHttpsUri(parsedPage)
+                && IsAllowedUpdateUri(parsedPage)
                 ? parsedPage
                 : new Uri("https://github.com/ajjs1ajjs/codex-account-switcher/releases/tag/v" + version.ToString(3));
 
@@ -201,6 +243,13 @@ public sealed class NativeSettings
             }
         }
         return best;
+    }
+
+    public static bool IsAllowedUpdateUri(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        return AllowedUpdateHosts.Any(host =>
+            string.Equals(uri.Host, host, StringComparison.OrdinalIgnoreCase));
     }
 
     public static string? ParseSha256(string? text, string? expectedFileName = null)
@@ -286,7 +335,7 @@ public sealed class NativeSettings
 
     public void OpenUpdate()
     {
-        if (UpdatePage == null || !IsHttpsUri(UpdatePage)) return;
+        if (UpdatePage == null || !IsAllowedUpdateUri(UpdatePage)) return;
         try {
             Process.Start(new ProcessStartInfo(UpdatePage.AbsoluteUri) { UseShellExecute = true })?.Dispose();
         } catch {
@@ -302,14 +351,12 @@ public sealed class NativeSettings
         return http;
     }
 
-    private static bool IsHttpsUri(Uri uri) => string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
-
     private static async Task<string> DownloadTextAsync(HttpClient http, Uri uri, long maxBytes)
     {
         using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsHttpsUri(finalUri)) {
-            throw new InvalidOperationException("Update checksum redirected to non-HTTPS URL.");
+        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsAllowedUpdateUri(finalUri)) {
+            throw new InvalidOperationException("Update checksum redirected to untrusted URL.");
         }
         if (response.Content.Headers.ContentLength is long len && len > maxBytes) {
             throw new InvalidOperationException("Update checksum exceeds size limit.");
@@ -329,8 +376,8 @@ public sealed class NativeSettings
     {
         using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsHttpsUri(finalUri)) {
-            throw new InvalidOperationException("Update binary redirected to non-HTTPS URL.");
+        if (response.RequestMessage?.RequestUri is not { } finalUri || !IsAllowedUpdateUri(finalUri)) {
+            throw new InvalidOperationException("Update binary redirected to untrusted URL.");
         }
         if (response.Content.Headers.ContentLength is long len && len > maxBytes) {
             throw new InvalidOperationException("Update binary exceeds size limit.");

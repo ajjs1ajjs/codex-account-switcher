@@ -7,6 +7,7 @@ private struct Request: Decodable, Sendable {
     var accountID: UUID?
     var value: Bool?
     var language: String?
+    var label: String?
     var error: String?
 }
 
@@ -94,6 +95,12 @@ private final class Host {
         case "remove":
             guard let id = request.accountID else { throw HostError.message("Missing account ID.") }
             await model.removeAccount(id: id)
+        case "relogin":
+            guard let id = request.accountID else { throw HostError.message("Missing account ID.") }
+            model.reloginAccount(id: id)
+        case "setLabel":
+            guard let id = request.accountID else { throw HostError.message("Missing account ID.") }
+            await model.setAccountLabel(id: id, label: request.label)
         case "language":
             guard let raw = request.language, let language = AppLanguage(rawValue: raw) else {
                 throw HostError.message("Invalid language.")
@@ -105,9 +112,6 @@ private final class Host {
         case "fiveHour":
             guard let value = request.value else { throw HostError.message("Missing setting.") }
             await model.setShowsFiveHourUsage(value)
-        case "autoReset":
-            guard let value = request.value else { throw HostError.message("Missing setting.") }
-            await model.setAutoResetEnabled(value)
         case "statusBarUsageWindow":
             guard let raw = request.language, let window = StatusBarUsageWindow(rawValue: raw) else {
                 throw HostError.message("Invalid status bar usage window.")

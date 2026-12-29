@@ -8,8 +8,7 @@ struct SwitcherApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarPopover(model: appDelegate.model, updater: appDelegate.updater,
-                           tiboForecast: appDelegate.tiboForecast)
+            MenuBarPopover(model: appDelegate.model, updater: appDelegate.updater)
         } label: {
             MenuBarStatusLabel(model: appDelegate.model, updater: appDelegate.updater)
         }

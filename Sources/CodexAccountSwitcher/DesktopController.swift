@@ -42,7 +42,12 @@ struct DesktopQuitWaiter: Sendable {
 
 struct DesktopController: DesktopControlling {
     private let bundleIdentifiers = ["com.openai.codex"]
-    private let applicationPaths = ["/Applications/ChatGPT.app", "/Applications/Codex.app"]
+    private let applicationPaths: [String] = [
+        "/Applications/Codex.app",
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/Codex.app").path,
+        "/Applications/ChatGPT.app",
+    ]
 
     func closeDesktop() async throws {
         let running = runningDesktopApplications

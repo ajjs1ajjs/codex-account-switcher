@@ -29,6 +29,18 @@ public static class HostRuntime
         }
         var host = Path.Combine(destination, "SwitcherHost.exe");
         if (!File.Exists(host)) throw new IOException("The runtime archive has no Swift host.");
+        CleanupOldRuntimes(root, digest);
         return host;
+    }
+
+    public static void CleanupOldRuntimes(string root, string currentDigest)
+    {
+        if (!Directory.Exists(root)) return;
+        foreach (var entry in Directory.EnumerateDirectories(root)) {
+            var name = Path.GetFileName(entry);
+            if (string.Equals(name, currentDigest, StringComparison.OrdinalIgnoreCase)) continue;
+            try { SecureFiles.DeleteOwnedDirectory(root, entry); }
+            catch { /* Ignore directories still locked by an exiting older process. */ }
+        }
     }
 }

@@ -18,8 +18,13 @@ public sealed class MainWindow : Window
     private readonly NativeSettings native;
     private string page = "accounts";
     private AccountRow? target;
+    private string labelDraft = "";
     private string? localError;
     private bool closingForExit;
+    private Preferences? lastRenderedSettings;
+    private string? lastRenderedError;
+    private bool lastRenderedBusy;
+    private bool lastRenderedAdding;
     public bool IsBusy => client.State.IsMutating || native.IsUpdating;
     public string CurrentPage => page;
     private AccountSnapshot State => client.State;
@@ -28,6 +33,7 @@ public sealed class MainWindow : Window
         || (State.Settings.Language == "system" && CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
     private CultureInfo DateCulture() => State.Settings.Language switch {
         "simplifiedChinese" => CultureInfo.GetCultureInfo("zh-CN"),
+        "ukrainian" => CultureInfo.GetCultureInfo("uk-UA"),
         "english" => CultureInfo.GetCultureInfo("en-US"),
         _ => CultureInfo.CurrentCulture
     };
@@ -51,6 +57,12 @@ public sealed class MainWindow : Window
         } catch (Exception ex) { localError = ex.Message; Render(); }
     }
     private Brush B(string key) => (Brush)FindResource(key);
+    private Brush UsageBrush(int percent)
+    {
+        if (percent <= 5) return new SolidColorBrush((Color)ColorConverter.ConvertFromString("#D13438"));
+        if (percent <= 20) return new SolidColorBrush((Color)ColorConverter.ConvertFromString("#CA5010"));
+        return B("Accent");
+    }
 
     public MainWindow(IAccountClient client, NativeSettings? native = null)
     {
@@ -61,14 +73,32 @@ public sealed class MainWindow : Window
         Background = B("Surface"); ShowInTaskbar = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         MaxHeight = SystemParameters.WorkArea.Height - 24;
-        client.Changed += Render; this.native.Changed += Render;
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !IsBusy && page != "accounts") { Navigate("accounts"); e.Handled = true; } };
+        client.Changed += OnClientChanged; this.native.Changed += Render;
+        PreviewKeyDown += (_, e) => {
+            if (e.Key == Key.Escape && !IsBusy && page != "accounts") {
+                Navigate(page is "remove" or "editLabel" ? "manage" : "accounts");
+                e.Handled = true;
+            }
+        };
         Closing += (_, e) => {
             if (closingForExit) return;
             e.Cancel = true;
             Hide();
         };
-        Closed += (_, _) => { client.Changed -= Render; this.native.Changed -= Render; };
+        Closed += (_, _) => { client.Changed -= OnClientChanged; this.native.Changed -= Render; };
+        Render();
+    }
+
+    private void OnClientChanged()
+    {
+        // Background usage ticks must not destroy open ComboBoxes in Settings or an active TextBox in EditLabel.
+        if (page is "settings" or "editLabel"
+            && Equals(State.Settings, lastRenderedSettings)
+            && State.Error == lastRenderedError
+            && IsBusy == lastRenderedBusy
+            && State.IsAddingAccount == lastRenderedAdding) {
+            return;
+        }
         Render();
     }
 
@@ -83,9 +113,9 @@ public sealed class MainWindow : Window
         _ = Run("refresh");
     }
     public void Navigate(string destination) { page = destination; target = null; localError = null; Render(); }
-    private async Task Run(string command, Guid? id = null, bool? value = null, string? language = null)
+    private async Task Run(string command, Guid? id = null, bool? value = null, string? language = null, string? label = null)
     {
-        try { await client.CommandAsync(command, id, value, language); }
+        try { await client.CommandAsync(command, id, value, language, label); }
         catch (Exception ex) { localError = ex.Message; Render(); }
     }
     private TextBlock Text(string text, double size = 13, bool muted = false, bool bold = false) => new() {
@@ -110,6 +140,12 @@ public sealed class MainWindow : Window
 
     private void Render()
     {
+        var previousOffset = (Content as Border)?.Child is ScrollViewer previousScroll ? previousScroll.VerticalOffset : 0;
+        lastRenderedSettings = State.Settings;
+        lastRenderedError = State.Error;
+        lastRenderedBusy = IsBusy;
+        lastRenderedAdding = State.IsAddingAccount;
+
         var body = new StackPanel();
         if (State.Error != null || localError != null) {
             var message = Text(localError ?? State.Error!, 11, muted: true); message.TextWrapping = TextWrapping.Wrap;
@@ -118,7 +154,14 @@ public sealed class MainWindow : Window
         }
         if (page == "accounts") {
             var commands = new StackPanel { Orientation = Orientation.Horizontal };
-            commands.Children.Add(Button(T("manage"), () => Navigate("manage"), "\uE716"));
+            var refresh = Button("", () => _ = Run("refresh"), "\uE72C");
+            refresh.ToolTip = TOr("refresh", "Refresh", "刷新");
+            AutomationProperties.SetName(refresh, TOr("refresh", "Refresh", "刷新"));
+            refresh.IsEnabled = !IsBusy && !State.IsRefreshingUsage;
+            commands.Children.Add(refresh);
+            var manageButton = Button(T("manage"), () => Navigate("manage"), "\uE716");
+            manageButton.Margin = new Thickness(8, 0, 0, 0);
+            commands.Children.Add(manageButton);
             var settings = Button("", () => Navigate("settings"), "\uE713");
             settings.Margin = new Thickness(8, 0, 0, 0); settings.ToolTip = T("settings");
             AutomationProperties.SetName(settings, T("settings"));
@@ -134,19 +177,49 @@ public sealed class MainWindow : Window
             heading.Margin = new Thickness(20, 16, 20, 16); body.Children.Add(heading);
         } else {
             var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 16, 20, 16) };
-            header.Children.Add(Button("", () => Navigate(page == "remove" ? "manage" : "accounts"), "\uE72B"));
+            header.Children.Add(Button("", () => Navigate(page is "remove" or "editLabel" ? "manage" : "accounts"), "\uE72B"));
             AutomationProperties.SetName(header.Children[0], T("back"));
             var title = target != null && page is "switch" or "remove"
                 ? T(page + "_title").Replace("%@", target.Profile.DisplayName)
-                : T(page == "settings" ? "settings" : "accounts");
+                : page == "editLabel"
+                    ? TOr("edit_label", "Edit Label", "编辑标签")
+                    : T(page == "settings" ? "settings" : "accounts");
             var heading = Text(title, 20, bold: true); heading.Margin = new Thickness(12, 0, 0, 0); header.Children.Add(heading);
             body.Children.Add(header);
         }
         if (page is "switch" or "remove") Confirmation(body);
+        else if (page == "editLabel") EditLabel(body);
         else if (page == "settings") Settings(body);
         else Accounts(body, page == "manage");
-        Content = new Border { Background = B("Surface"),
-            Child = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
+        var scroll = new ScrollViewer {
+            Content = body,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        if (previousOffset > 0) scroll.ScrollToVerticalOffset(previousOffset);
+        Content = new Border { Background = B("Surface"), Child = scroll };
+    }
+
+    private UIElement TitleWithOptionalLabel(string title, string? label, double fontSize)
+    {
+        var name = Text(title, fontSize, bold: true);
+        name.ToolTip = title;
+        if (string.IsNullOrWhiteSpace(label)) return name;
+        var pill = new Border {
+            Background = B("Hover"),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Text(label, 10, muted: true)
+        };
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(name);
+        Grid.SetColumn(pill, 1);
+        row.Children.Add(pill);
+        return row;
     }
 
     private void Accounts(StackPanel body, bool manage)
@@ -187,13 +260,12 @@ public sealed class MainWindow : Window
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var active = row.Profile.Id == State.ActiveAccountID;
             var title = string.IsNullOrEmpty(row.Profile.Email) ? row.Profile.DisplayName : row.Profile.Email;
-            var name = Text(title, 14, bold: true);
-            name.ToolTip = title;
+            var titleElement = TitleWithOptionalLabel(title, row.Profile.Label, 14);
             if (manage) {
-                details.Children.Add(name);
+                details.Children.Add(titleElement);
             } else {
                 var reset = Text(row.Usage != null && !State.Settings.ShowsFiveHourUsage ? Reset(row.Usage.ResetsAt) : "", 10.5, muted: true);
-                reset.Margin = new Thickness(7, 0, 0, 0); details.Children.Add(Pair(name, reset));
+                reset.Margin = new Thickness(7, 0, 0, 0); details.Children.Add(Pair(titleElement, reset));
                 if (row.Usage is { } usage) {
                     if (State.Settings.ShowsFiveHourUsage && usage.FiveHourRemainingPercent is { } five && usage.FiveHourResetsAt is { } time)
                         details.Children.Add(UsageLine(T("five_hour"), five, Reset(time, false)));
@@ -207,8 +279,33 @@ public sealed class MainWindow : Window
             grid.Children.Add(avatar); Grid.SetColumn(details, 1); grid.Children.Add(details);
             if (manage) {
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                UIElement action = active ? Text(T("active"), 11, muted: true) : Button("", () => { target = row; page = "remove"; Render(); }, "\uE74D");
-                AutomationProperties.SetName(action, active ? T("active") : T("remove")); Grid.SetColumn(action, 2); grid.Children.Add(action);
+                var actionsPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var editLabelBtn = Button("", () => { target = row; labelDraft = row.Profile.Label ?? ""; page = "editLabel"; Render(); }, "\uE8EC");
+                editLabelBtn.ToolTip = TOr("edit_label", "Edit Label", "编辑标签");
+                AutomationProperties.SetName(editLabelBtn, TOr("edit_label", "Edit Label", "编辑标签"));
+                editLabelBtn.IsEnabled = !IsBusy && !State.IsAddingAccount;
+                actionsPanel.Children.Add(editLabelBtn);
+
+                var reloginBtn = Button("", () => _ = Run("relogin", row.Profile.Id), "\uE72C");
+                reloginBtn.Margin = new Thickness(4, 0, 0, 0);
+                reloginBtn.ToolTip = TOr("relogin", "Re-sign in", "重新登录");
+                AutomationProperties.SetName(reloginBtn, TOr("relogin", "Re-sign in", "重新登录"));
+                reloginBtn.IsEnabled = !IsBusy && !State.IsAddingAccount;
+                actionsPanel.Children.Add(reloginBtn);
+
+                if (active) {
+                    var activeLabel = Text(T("active"), 11, muted: true);
+                    activeLabel.Margin = new Thickness(8, 0, 0, 0);
+                    AutomationProperties.SetName(activeLabel, T("active"));
+                    actionsPanel.Children.Add(activeLabel);
+                } else {
+                    var removeBtn = Button("", () => { target = row; page = "remove"; Render(); }, "\uE74D");
+                    removeBtn.Margin = new Thickness(4, 0, 0, 0);
+                    removeBtn.IsEnabled = !IsBusy && !State.IsAddingAccount;
+                    AutomationProperties.SetName(removeBtn, T("remove"));
+                    actionsPanel.Children.Add(removeBtn);
+                }
+                Grid.SetColumn(actionsPanel, 2); grid.Children.Add(actionsPanel);
                 list.Children.Add(new Border { Padding = new Thickness(16, 12, 16, 12), Child = grid });
             } else {
                 var button = new Button { Content = grid, Style = (Style)FindResource("AccountRow"), Background = active ? B("Selected") : Brushes.Transparent, IsEnabled = !IsBusy };
@@ -240,6 +337,34 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void EditLabel(StackPanel body)
+    {
+        if (target == null) return;
+        var content = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
+        var title = string.IsNullOrEmpty(target.Profile.Email) ? target.Profile.DisplayName : target.Profile.Email;
+        var subtitle = Text(title, 12, muted: true);
+        subtitle.Margin = new Thickness(0, 0, 0, 10);
+        content.Children.Add(subtitle);
+
+        var input = new TextBox { Text = labelDraft, FontSize = 13, Padding = new Thickness(6, 5, 6, 5), Margin = new Thickness(0, 0, 0, 14) };
+        AutomationProperties.SetName(input, TOr("label_placeholder", "Label (optional)", "标签（可选）"));
+        input.TextChanged += (_, _) => labelDraft = input.Text;
+        content.Children.Add(input);
+
+        var id = target.Profile.Id;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(Button(T("cancel"), () => Navigate("manage")));
+        var save = Button(TOr("save", "Save", "保存"), () => {
+            var value = labelDraft;
+            Navigate("manage");
+            _ = Run("setLabel", id: id, label: value);
+        });
+        save.Margin = new Thickness(8, 0, 0, 0); save.BorderBrush = B("Accent"); save.IsDefault = true;
+        buttons.Children.Add(save);
+        content.Children.Add(buttons);
+        body.Children.Add(content);
+    }
+
     private string Reset(DateTimeOffset date, bool includeDate = true) => T("resets") + " " + date.ToLocalTime().ToString(includeDate ? "MMM d HH:mm" : "HH:mm", DateCulture());
     private Grid UsageLine(string title, int percent, string? reset)
     {
@@ -248,8 +373,8 @@ public sealed class MainWindow : Window
         grid.Children.Add(Text(title, 10.5, muted: true));
         var track = new Grid { Height = 4, Margin = new Thickness(7, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
         track.Children.Add(new Border { Background = B("Line"), CornerRadius = new CornerRadius(1) });
-        var fill = new Border { Background = B("Accent"), CornerRadius = new CornerRadius(1), HorizontalAlignment = HorizontalAlignment.Left };
-        track.SizeChanged += (_, _) => fill.Width = track.ActualWidth * percent / 100.0; track.Children.Add(fill);
+        var fill = new Border { Background = UsageBrush(percent), CornerRadius = new CornerRadius(1), HorizontalAlignment = HorizontalAlignment.Left };
+        track.SizeChanged += (_, _) => fill.Width = track.ActualWidth * Math.Clamp(percent, 0, 100) / 100.0; track.Children.Add(fill);
         AutomationProperties.SetName(track, title + " " + percent + "%"); Grid.SetColumn(track, 1); grid.Children.Add(track);
         var remaining = Text(reset == null ? percent + T("left") : percent + "%  " + reset, reset == null ? 10.5 : 9.5, muted: true);
         Grid.SetColumn(remaining, 2); grid.Children.Add(remaining); return grid;
@@ -258,7 +383,10 @@ public sealed class MainWindow : Window
     {
         if (target == null) return;
         var content = new StackPanel { Margin = new Thickness(20, 0, 20, 20) };
-        var copy = T(page == "switch" ? "switch_body_windows" : "remove_body").Replace("这台 Mac", "这台电脑").Replace("this Mac", "this PC");
+        var copy = T(page == "switch" ? "switch_body_windows" : "remove_body")
+            .Replace("这台 Mac", "这台电脑")
+            .Replace("this Mac", "this PC")
+            .Replace("цього Mac", "цього ПК");
         var text = Text(copy, 13, muted: true); text.TextWrapping = TextWrapping.Wrap; text.Margin = new Thickness(0, 0, 0, 14); content.Children.Add(text);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(Button(T("cancel"), () => Navigate(page == "remove" ? "manage" : "accounts")));
@@ -276,17 +404,27 @@ public sealed class MainWindow : Window
             settings.Children.Add(toggle);
         }
         Toggle(T("launch_at_login"), native.LaunchAtLogin, value => native.LaunchAtLogin = value);
-        Toggle(T("show_menu_bar_percentage").Replace("菜单栏", "托盘").Replace("Menu Bar", "System Tray"), State.Settings.ShowsMenuBarPercentage, value => _ = Run("percentage", value: value));
+        Toggle(T("show_menu_bar_percentage")
+            .Replace("菜单栏", "托盘")
+            .Replace("Menu Bar", "System Tray")
+            .Replace("рядку меню", "системному треї"),
+            State.Settings.ShowsMenuBarPercentage, value => _ = Run("percentage", value: value));
         var usageWindows = new[] { "fiveHour", "weekly" };
         var usageWindow = new ComboBox { Width = 160, VerticalAlignment = VerticalAlignment.Center,
             ItemsSource = new[] { T("five_hour"), T("weekly") },
-            SelectedIndex = State.Settings.StatusBarUsageWindow == "fiveHour" ? 0 : 1 };
+            SelectedIndex = State.Settings.StatusBarUsageWindow == "fiveHour" ? 0 : 1,
+            IsEnabled = State.Settings.ShowsMenuBarPercentage };
+        AutomationProperties.SetName(usageWindow, T("status_bar_usage_window"));
         usageWindow.SelectionChanged += (_, _) => { if (usageWindow.SelectedIndex >= 0) _ = Run("statusBarUsageWindow", language: usageWindows[usageWindow.SelectedIndex]); };
         var usageWindowRow = Pair(Text(T("status_bar_usage_window")), usageWindow);
-        usageWindowRow.Height = 48; settings.Children.Add(usageWindowRow);
+        usageWindowRow.Height = 48;
+        usageWindowRow.Opacity = State.Settings.ShowsMenuBarPercentage ? 1.0 : 0.45;
+        settings.Children.Add(usageWindowRow);
         Toggle(T("show_five_hour_usage"), State.Settings.ShowsFiveHourUsage, value => _ = Run("fiveHour", value: value));
-        var languages = new[] { "system", "english", "simplifiedChinese" };
-        var language = new ComboBox { Width = 160, VerticalAlignment = VerticalAlignment.Center, ItemsSource = new[] { T("system_default"), T("english"), T("simplified_chinese") }, SelectedIndex = Array.IndexOf(languages, State.Settings.Language) };
+        var languages = new[] { "system", "english", "simplifiedChinese", "ukrainian" };
+        var language = new ComboBox { Width = 160, VerticalAlignment = VerticalAlignment.Center,
+            ItemsSource = new[] { T("system_default"), T("english"), T("simplified_chinese"), TOr("ukrainian", "Українська", "Українська") },
+            SelectedIndex = Math.Max(0, Array.IndexOf(languages, State.Settings.Language)) };
         language.SelectionChanged += (_, _) => { if (language.SelectedIndex >= 0) _ = Run("language", language: languages[language.SelectedIndex]); };
         var languageRow = Pair(Text(T("language")), language); languageRow.Height = 48; settings.Children.Add(languageRow);
         var heading = Text(T("settings_updates"), 14, bold: true); heading.Margin = new Thickness(0, 20, 0, 0); settings.Children.Add(heading);

@@ -8,15 +8,17 @@ private enum UsageRefreshResult: Sendable {
 @MainActor
 open class AccountController {
     public var onChange: (@MainActor () -> Void)?
-    public private(set) var accounts: [AccountProfile] = [] { didSet { onChange?() } }
-    public private(set) var activeAccountID: UUID? { didSet { onChange?() } }
-    public private(set) var usageStates: [UUID: UsageViewState] = [:] { didSet { onChange?() } }
-    public private(set) var subscriptionSnapshots: [UUID: SubscriptionSnapshot] = [:] { didSet { onChange?() } }
-    public private(set) var settings: AppSettings = .default { didSet { onChange?() } }
-    public private(set) var isMutating = false { didSet { onChange?() } }
-    public private(set) var isAddingAccount = false { didSet { onChange?() } }
-    public var visibleError: OperationError? { didSet { onChange?() } }
-    public private(set) var activeIdentityConfirmed = true { didSet { onChange?() } }
+    public private(set) var accounts: [AccountProfile] = [] { didSet { notifyChange() } }
+    public private(set) var activeAccountID: UUID? { didSet { notifyChange() } }
+    public private(set) var usageStates: [UUID: UsageViewState] = [:] { didSet { notifyChange() } }
+    public private(set) var subscriptionSnapshots: [UUID: SubscriptionSnapshot] = [:] { didSet { notifyChange() } }
+    public private(set) var settings: AppSettings = .default { didSet { notifyChange() } }
+    public private(set) var isMutating = false { didSet { notifyChange() } }
+    public private(set) var isAddingAccount = false { didSet { notifyChange() } }
+    public private(set) var isRefreshingUsage = false { didSet { notifyChange() } }
+    public private(set) var lastUsageRefreshAt: Date? { didSet { notifyChange() } }
+    public var visibleError: OperationError? { didSet { notifyChange() } }
+    public private(set) var activeIdentityConfirmed = true { didSet { notifyChange() } }
 
     private let store: AccountStore
     private let codex: any AccountClient
@@ -27,10 +29,8 @@ open class AccountController {
     private var addAccountTask: Task<Void, Never>?
     private var backgroundUsageRefreshInterval: Duration = .seconds(300)
     private var isBackgroundUsageRefreshEnabled = false
-    private var autoReset: AutoReset?
-    private var resetExpiryTask: Task<Void, Never>?
-
-    public var resetExpiryLogURL: URL { store.resetExpiryLogURL }
+    private var batchDepth = 0
+    private var pendingChange = false
 
     public init(
         store: AccountStore,
@@ -40,6 +40,26 @@ open class AccountController {
         self.store = store
         self.codex = codex
         self.switchService = switchService
+    }
+
+    private func notifyChange() {
+        if batchDepth > 0 {
+            pendingChange = true
+        } else {
+            onChange?()
+        }
+    }
+
+    private func batch(_ work: () -> Void) {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0, pendingChange {
+                pendingChange = false
+                onChange?()
+            }
+        }
+        work()
     }
 
     public func text(_ key: String) -> String {
@@ -64,17 +84,19 @@ open class AccountController {
         isMutating = true
         defer { isMutating = false }
         do {
-            settings = try await store.loadSettings()
-            apply(try await store.loadRegistry())
+            let loadedSettings = try await store.loadSettings()
+            let loadedRegistry = try await store.loadRegistry()
+            batch {
+                settings = loadedSettings
+                apply(loadedRegistry)
+            }
             try await syncActiveIdentity()
             await refreshSubscriptionSnapshots()
             do {
-                apply(try await store.loadUsageCache())
+                let cache = try await store.loadUsageCache()
+                apply(cache)
             } catch {
                 showError(error)
-            }
-            if settings.autoResetEnabled {
-                try await beginAutoReset(event: "resumed")
             }
         } catch {
             showError(error)
@@ -86,11 +108,14 @@ open class AccountController {
             scheduleNextWeeklyUsageRefresh()
         }
         guard !isMutating, usageRefreshTask == nil else { return }
+        isRefreshingUsage = true
         usageRefreshTask = Task { [weak self] in
             guard let self else { return }
             await self.performWeeklyUsageRefresh()
-            self.usageRefreshTask = nil
-            self.scheduleResetExpiryCheck()
+            self.batch {
+                self.usageRefreshTask = nil
+                self.isRefreshingUsage = false
+            }
         }
     }
 
@@ -107,7 +132,9 @@ open class AccountController {
                 snapshots[account.id] = snapshot
             }
         }
-        subscriptionSnapshots = snapshots
+        if subscriptionSnapshots != snapshots {
+            subscriptionSnapshots = snapshots
+        }
     }
 
     public func startBackgroundUsageRefresh(every interval: Duration = .seconds(300)) async {
@@ -121,8 +148,6 @@ open class AccountController {
         isBackgroundUsageRefreshEnabled = false
         nextUsageRefreshTask?.cancel()
         nextUsageRefreshTask = nil
-        resetExpiryTask?.cancel()
-        resetExpiryTask = nil
     }
 
     private func scheduleNextWeeklyUsageRefresh() {
@@ -146,14 +171,11 @@ open class AccountController {
             try await syncActiveIdentity()
         } catch {
             showError(error)
-            for account in accounts {
-                await observeResetExpiry(profile: account, usage: nil, error: error.localizedDescription)
-            }
             return
         }
         guard !Task.isCancelled else { return }
         await refreshSubscriptionSnapshots()
-        await withTaskGroup(of: UsageRefreshResult.self) { group in
+        let results = await withTaskGroup(of: UsageRefreshResult.self, returning: [UsageRefreshResult].self) { group in
             for account in accounts {
                 group.addTask { [store, codex] in
                     do {
@@ -165,33 +187,50 @@ open class AccountController {
                     }
                 }
             }
+            var collected: [UsageRefreshResult] = []
             for await result in group {
-                guard !Task.isCancelled else { continue }
-                switch result {
-                case let .success(id, usage):
-                    guard let account = accounts.first(where: { $0.id == id }) else { continue }
-                    usageStates[id] = .loaded(usage)
-                    do {
-                        try await store.cacheWeeklyUsage(usage, profileID: id)
-                    } catch {
-                        showError(error)
-                    }
-                    await observeResetExpiry(profile: account, usage: usage)
-                case let .failure(id, message):
-                    guard let account = accounts.first(where: { $0.id == id }) else { continue }
-                    await observeResetExpiry(profile: account, usage: nil, error: message)
-                    if let cached = usageStates[id]?.displayedUsage {
-                        usageStates[id] = .stale(cached, message)
-                    } else {
-                        usageStates[id] = .unavailable(message)
-                    }
+                collected.append(result)
+            }
+            return collected
+        }
+        guard !Task.isCancelled else { return }
+
+        var cacheErrors: [any Error] = []
+        var updatedStates = usageStates
+        var anySucceeded = false
+        for result in results {
+            switch result {
+            case let .success(id, usage):
+                guard accounts.contains(where: { $0.id == id }) else { continue }
+                updatedStates[id] = .loaded(usage)
+                anySucceeded = true
+                do {
+                    try await store.cacheWeeklyUsage(usage, profileID: id)
+                } catch {
+                    cacheErrors.append(error)
                 }
+            case let .failure(id, message):
+                guard accounts.contains(where: { $0.id == id }) else { continue }
+                if let cached = updatedStates[id]?.displayedUsage {
+                    updatedStates[id] = .stale(cached, message)
+                } else {
+                    updatedStates[id] = .unavailable(message)
+                }
+            }
+        }
+        batch {
+            usageStates = updatedStates
+            if anySucceeded {
+                lastUsageRefreshAt = Date()
+            }
+            if let firstError = cacheErrors.first {
+                showError(firstError)
             }
         }
     }
 
     public func switchAccount(to id: UUID) async {
-        guard !isMutating else { return }
+        guard !isMutating, !isAddingAccount else { return }
         isMutating = true
         await cancelUsageRefresh()
         defer { isMutating = false; refreshWeeklyUsage() }
@@ -199,28 +238,35 @@ open class AccountController {
             try await syncActiveIdentity()
             guard id != activeAccountID else { return }
             try await switchService.switchAccount(to: id)
-            apply(try await store.loadRegistry())
+            let registry = try await store.loadRegistry()
+            batch {
+                apply(registry)
+                activeIdentityConfirmed = true
+            }
             await refreshSubscriptionSnapshots()
-            activeIdentityConfirmed = true
         } catch let error as OperationError {
             if error.stage == .reopenDesktop {
                 do {
-                    apply(try await store.loadRegistry())
-                    activeIdentityConfirmed = true
+                    let registry = try await store.loadRegistry()
+                    batch {
+                        apply(registry)
+                        activeIdentityConfirmed = true
+                        visibleError = OperationError(
+                            stage: .reopenDesktop,
+                            titleKey: "switched_reopen_title",
+                            messageKey: "switched_reopen_message",
+                            message: text("switched_reopen_message"),
+                            underlyingDescription: error.underlyingDescription
+                        )
+                    }
                 } catch {
                     showError(error)
-                    return
                 }
-                visibleError = OperationError(
-                    stage: .reopenDesktop,
-                    titleKey: "switched_reopen_title",
-                    messageKey: "switched_reopen_message",
-                    message: text("switched_reopen_message"),
-                    underlyingDescription: error.underlyingDescription
-                )
             } else {
-                if error.stage == .saveCurrentCredential { activeIdentityConfirmed = false }
-                visibleError = error
+                batch {
+                    if error.stage == .saveCurrentCredential { activeIdentityConfirmed = false }
+                    visibleError = error
+                }
             }
         } catch {
             showError(error)
@@ -229,13 +275,40 @@ open class AccountController {
 
     public func addAccount() {
         guard !isMutating, !isAddingAccount else { return }
-        visibleError = nil
-        isAddingAccount = true
+        batch {
+            visibleError = nil
+            isAddingAccount = true
+        }
         addAccountTask = Task { [weak self] in
             guard let self else { return }
-            await self.performAddAccount()
-            self.isAddingAccount = false
-            self.addAccountTask = nil
+            let added = await self.performAddAccount()
+            self.batch {
+                self.isAddingAccount = false
+                self.addAccountTask = nil
+            }
+            if added {
+                self.refreshWeeklyUsage()
+            }
+        }
+    }
+
+    public func reloginAccount(id: UUID) {
+        guard !isMutating, !isAddingAccount else { return }
+        guard let target = accounts.first(where: { $0.id == id }) else { return }
+        batch {
+            visibleError = nil
+            isAddingAccount = true
+        }
+        addAccountTask = Task { [weak self] in
+            guard let self else { return }
+            let refreshed = await self.performReloginAccount(target)
+            self.batch {
+                self.isAddingAccount = false
+                self.addAccountTask = nil
+            }
+            if refreshed {
+                self.refreshWeeklyUsage()
+            }
         }
     }
 
@@ -243,7 +316,7 @@ open class AccountController {
         addAccountTask?.cancel()
     }
 
-    private func performAddAccount() async {
+    private func performAddAccount() async -> Bool {
         let id = UUID()
         do {
             let home = try await store.createProfileDirectory(id: id)
@@ -261,6 +334,7 @@ open class AccountController {
             try await store.addProfile(profile)
             apply(try await store.loadRegistry())
             await refreshSubscriptionSnapshots()
+            return true
         } catch {
             let loginError = error
             do {
@@ -269,9 +343,39 @@ open class AccountController {
                 showError(NSError(domain: "CodexAccountSwitcher.Login", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "\(loginError.localizedDescription) Removing the incomplete profile also failed: \(error.localizedDescription)",
                 ]))
-                return
+                return false
             }
             if !(loginError is CancellationError) { showError(loginError) }
+            return false
+        }
+    }
+
+    private func performReloginAccount(_ target: AccountProfile) async -> Bool {
+        let tempID = UUID()
+        do {
+            let tempHome = try await store.createProfileDirectory(id: tempID)
+            try Task.checkCancellation()
+            let identity = try await codex.login(profileHome: tempHome)
+            try Task.checkCancellation()
+            guard identity.matches(target) else {
+                try? await store.discardUnregisteredProfile(id: tempID)
+                visibleError = OperationError(
+                    stage: nil,
+                    titleKey: "operation_failed",
+                    messageKey: "relogin_mismatch",
+                    message: text("relogin_mismatch"),
+                    underlyingDescription: nil
+                )
+                return false
+            }
+            try await store.replaceProfileCredential(id: target.id, from: tempHome)
+            try? await store.discardUnregisteredProfile(id: tempID)
+            await refreshSubscriptionSnapshots()
+            return true
+        } catch {
+            try? await store.discardUnregisteredProfile(id: tempID)
+            if !(error is CancellationError) { showError(error) }
+            return false
         }
     }
 
@@ -289,15 +393,28 @@ open class AccountController {
     }
 
     public func removeAccount(id: UUID) async {
-        guard !isMutating else { return }
+        guard !isMutating, !isAddingAccount else { return }
         isMutating = true
         await cancelUsageRefresh()
         defer { isMutating = false; refreshWeeklyUsage() }
         do {
             try await syncActiveIdentity()
             try await store.removeAccount(id: id)
-            apply(try await store.loadRegistry())
-            usageStates[id] = nil
+            let registry = try await store.loadRegistry()
+            batch {
+                apply(registry)
+                usageStates[id] = nil
+            }
+        } catch {
+            showError(error)
+        }
+    }
+
+    public func setAccountLabel(id: UUID, label: String?) async {
+        guard !isMutating, !isAddingAccount else { return }
+        do {
+            let updated = try await store.updateProfileLabel(id: id, label: label)
+            apply(updated)
         } catch {
             showError(error)
         }
@@ -339,131 +456,6 @@ open class AccountController {
         }
     }
 
-    public func setAutoResetEnabled(_ enabled: Bool) async {
-        do {
-            var updated = settings
-            updated.autoResetEnabled = enabled
-            try await store.saveSettings(updated)
-            settings = updated
-            resetExpiryTask?.cancel()
-            resetExpiryTask = nil
-            autoReset = nil
-            if enabled {
-                try await beginAutoReset(event: "enabled")
-                refreshWeeklyUsage()
-            } else {
-                try await store.appendResetExpiryLog([ResetExpiryEvent(timestamp: Date(), event: "disabled")])
-            }
-        } catch {
-            stopAutoReset(error)
-        }
-    }
-
-    private func beginAutoReset(event: String) async throws {
-        let history = try await store.loadResetExpiryLog()
-        guard settings.autoResetEnabled else { return }
-        try await store.appendResetExpiryLog([ResetExpiryEvent(timestamp: Date(), event: event)])
-        guard settings.autoResetEnabled else { return }
-        autoReset = AutoReset(history: history)
-    }
-
-    private func observeResetExpiry(profile: AccountProfile, usage: WeeklyUsage?, error: String? = nil) async {
-        guard settings.autoResetEnabled, var experiment = autoReset else { return }
-        let events = experiment.observe(profile: profile, usage: usage, error: error, at: Date())
-        autoReset = experiment
-        do {
-            try await store.appendResetExpiryLog(events)
-            var latestUsage = usage
-            for checkpoint in events where checkpoint.decision == "attempt" {
-                guard settings.autoResetEnabled, autoReset?.generation == experiment.generation,
-                      !Task.isCancelled else { return }
-                guard let creditID = checkpoint.creditID, let expiry = checkpoint.expiresAt,
-                      expiry > Date(),
-                      latestUsage?.resetCredits?.contains(where: { $0.id == creditID && $0.status == "available" }) == true
-                else { continue }
-                let key = UUID().uuidString
-                let attempt = ResetExpiryEvent(resetAttempted: true, timestamp: Date(), event: "reset_attempt",
-                    profileID: profile.id, account: profile.displayName, usage: latestUsage,
-                    creditID: creditID, expiresAt: expiry, checkpointMinutes: checkpoint.checkpointMinutes,
-                    scheduledAt: checkpoint.scheduledAt, idempotencyKey: key)
-                // Persist the attempt before the network mutation. An interrupted attempt is never replayed.
-                try await store.appendResetExpiryLog([attempt])
-                autoReset?.recordAttempt(attempt)
-                var result = ResetExpiryEvent(resetAttempted: true, timestamp: Date(), event: "reset_result",
-                    profileID: profile.id, account: profile.displayName, creditID: creditID,
-                    expiresAt: expiry, checkpointMinutes: checkpoint.checkpointMinutes, idempotencyKey: key)
-                let home = await store.profileHome(id: profile.id)
-                do {
-                    try Task.checkCancellation()
-                    guard settings.autoResetEnabled, autoReset?.generation == experiment.generation else { return }
-                    result.outcome = try await codex.consumeResetCredit(profileHome: home, creditID: creditID, idempotencyKey: key)
-                } catch {
-                    result.timestamp = Date()
-                    result.error = error.localizedDescription
-                    do { try await store.appendResetExpiryLog([result]) }
-                    catch { throw AutoResetError(message: "\(result.error!) Log write failed: \(error.localizedDescription)") }
-                    showError(AutoResetError(message: "\(profile.displayName) · \(creditID): \(error.localizedDescription)"))
-                    return
-                }
-                result.timestamp = Date()
-                try await store.appendResetExpiryLog([result])
-                autoReset?.recordAttempt(result)
-                guard result.outcome != .nothingToReset else { continue }
-                var readback: WeeklyUsage?
-                do {
-                    let refreshed = try await codex.readWeeklyUsage(profileHome: home)
-                    readback = refreshed
-                    if result.outcome == .reset {
-                        guard let credits = refreshed.resetCredits,
-                              !credits.contains(where: { $0.id == creditID && $0.status == "available" }) else {
-                            throw AutoResetError(message: "\(profile.displayName) · \(creditID): reset returned success, but the usage read did not confirm credit consumption.")
-                        }
-                    }
-                } catch {
-                    let message = error.localizedDescription
-                    do {
-                        try await store.appendResetExpiryLog([ResetExpiryEvent(timestamp: Date(), event: "reset_verification_failed",
-                            profileID: profile.id, account: profile.displayName, usage: readback, error: message,
-                            creditID: creditID, expiresAt: expiry, idempotencyKey: key, outcome: result.outcome)])
-                    } catch { throw AutoResetError(message: "\(message) Log write failed: \(error.localizedDescription)") }
-                    throw error
-                }
-                guard let refreshed = readback else { throw CodexClientError.malformedResponse }
-                latestUsage = refreshed
-                autoReset?.updateUsage(refreshed, profileID: profile.id)
-                try await store.appendResetExpiryLog([ResetExpiryEvent(timestamp: Date(), event: "reset_verified",
-                    profileID: profile.id, account: profile.displayName, usage: refreshed,
-                    creditID: creditID, expiresAt: expiry, idempotencyKey: key, outcome: result.outcome)])
-                usageStates[profile.id] = .loaded(refreshed)
-                try await store.cacheWeeklyUsage(refreshed, profileID: profile.id)
-            }
-        } catch {
-            stopAutoReset(error)
-        }
-    }
-
-    private func scheduleResetExpiryCheck() {
-        resetExpiryTask?.cancel()
-        resetExpiryTask = nil
-        guard isBackgroundUsageRefreshEnabled, settings.autoResetEnabled,
-              let date = autoReset?.nextCheckpoint(accountIDs: Set(accounts.map(\.id))) else { return }
-        let delay = max(0, date.timeIntervalSinceNow)
-        resetExpiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) }
-            catch { return }
-            guard !Task.isCancelled, let self else { return }
-            self.resetExpiryTask = nil
-            self.refreshWeeklyUsage()
-        }
-    }
-
-    private func stopAutoReset(_ error: any Error) {
-        resetExpiryTask?.cancel()
-        resetExpiryTask = nil
-        autoReset = nil
-        showError(error)
-    }
-
     public func dismissError() {
         visibleError = nil
     }
@@ -474,26 +466,40 @@ open class AccountController {
     }
 
     private func apply(_ registry: AccountRegistry) {
-        accounts = registry.accounts
-        activeAccountID = registry.activeAccountID
-        usageStates = usageStates.filter { id, _ in registry.accounts.contains(where: { $0.id == id }) }
-        subscriptionSnapshots = subscriptionSnapshots.filter { id, _ in registry.accounts.contains(where: { $0.id == id }) }
+        batch {
+            accounts = registry.accounts
+            activeAccountID = registry.activeAccountID
+            let validIDs = Set(registry.accounts.map(\.id))
+            let filteredUsage = usageStates.filter { validIDs.contains($0.key) }
+            if filteredUsage != usageStates { usageStates = filteredUsage }
+            let filteredSubs = subscriptionSnapshots.filter { validIDs.contains($0.key) }
+            if filteredSubs != subscriptionSnapshots { subscriptionSnapshots = filteredSubs }
+        }
     }
 
     private func apply(_ cache: UsageCache) {
         let validAccountIDs = Set(accounts.map(\.id))
+        var nextStates = usageStates
         for entry in cache.entries where validAccountIDs.contains(entry.profileID) {
-            usageStates[entry.profileID] = .loaded(entry.usage)
+            nextStates[entry.profileID] = .loaded(entry.usage)
+        }
+        if nextStates != usageStates {
+            usageStates = nextStates
         }
     }
 
     private func syncActiveIdentity() async throws {
         do {
-            apply(try await store.syncActiveCredential())
-            activeIdentityConfirmed = activeAccountID != nil || accounts.isEmpty
+            let registry = try await store.syncActiveCredential()
+            batch {
+                apply(registry)
+                activeIdentityConfirmed = activeAccountID != nil || accounts.isEmpty
+            }
         } catch {
-            activeAccountID = nil
-            activeIdentityConfirmed = false
+            batch {
+                activeAccountID = nil
+                activeIdentityConfirmed = false
+            }
             throw error
         }
     }
@@ -507,9 +513,4 @@ open class AccountController {
             underlyingDescription: String(describing: error)
         )
     }
-}
-
-private struct AutoResetError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
 }

@@ -158,107 +158,52 @@ struct AccountControllerTests {
         #expect(fixture.model.activeRemainingPercent == 72)
     }
 
-    @Test func autoResetConsumesBeforeOrdinaryPollAndStopsWhenDisabled() async throws {
+    @Test func legacySettingsIgnoreRemovedAutoResetFieldAndSupportUkrainian() async throws {
         let fixture = try ControllerFixture()
-        defer { fixture.model.stopBackgroundUsageRefresh(); fixture.clean() }
-        try fixture.writeActiveCredential()
-        await fixture.client.setResetExpiry(Date().addingTimeInterval(602))
-        await fixture.model.startBackgroundUsageRefresh(every: .seconds(3600))
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(!FileManager.default.fileExists(atPath: fixture.store.resetExpiryLogURL.path))
-        await fixture.model.setAutoResetEnabled(true)
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(try await fixture.store.loadSettings().autoResetEnabled)
-        try await Task.sleep(for: .seconds(3))
-        await fixture.model.waitForWeeklyUsageRefresh()
-        let events = try await fixture.store.loadResetExpiryLog()
-        #expect(events.contains { $0.checkpointMinutes == 10 && $0.decision == "attempt" })
-        #expect(events.contains { $0.event == "reset_result" && $0.outcome == .reset && $0.resetAttempted })
-        #expect(events.contains { $0.event == "reset_verified" && $0.usage?.remainingPercent == 100 })
-        #expect(await fixture.client.consumeCalls == 1)
-        #expect(fixture.model.usageStates.values.first?.displayedUsage?.resetCreditsRemaining == 0)
-        await fixture.model.setAutoResetEnabled(false)
-        let count = try await fixture.store.loadResetExpiryLog().count
-        fixture.model.refreshWeeklyUsage()
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(try await fixture.store.loadResetExpiryLog().count == count)
-        #expect(try await !fixture.store.loadSettings().autoResetEnabled)
+        defer { fixture.clean() }
+        let storeURL = fixture.root.appendingPathComponent("store")
+        try FileManager.default.createDirectory(at: storeURL, withIntermediateDirectories: true)
+        try Data(#"{"language":"ukrainian","autoResetEnabled":true}"#.utf8)
+            .write(to: storeURL.appendingPathComponent("settings.json"))
+        await fixture.model.start()
+        #expect(fixture.model.settings.language == .ukrainian)
+        #expect(fixture.model.text("manage") == "Акаунти")
         #expect(fixture.model.visibleError == nil)
     }
 
-    @Test func experimentLogFailureIsVisible() async throws {
-        let fixture = try ControllerFixture()
-        defer { fixture.clean() }
-        await fixture.model.start()
-        try FileManager.default.createDirectory(at: fixture.store.resetExpiryLogURL, withIntermediateDirectories: false)
-        await fixture.model.setAutoResetEnabled(true)
-        #expect(fixture.model.visibleError != nil)
-    }
-
-    @Test func resetFailurePreservesOriginalErrorAndNeverRetriesAfterRestart() async throws {
+    @Test func setAccountLabelPersistsAndClearsBlankLabels() async throws {
         let fixture = try ControllerFixture()
         defer { fixture.clean() }
         try fixture.writeActiveCredential()
-        await fixture.client.setResetExpiry(Date().addingTimeInterval(590))
-        await fixture.client.failReset()
         await fixture.model.start()
-        await fixture.model.setAutoResetEnabled(true)
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(await fixture.client.consumeCalls == 1)
-        #expect(fixture.model.visibleError?.message.contains("fixture reset unavailable") == true)
-        let events = try await fixture.store.loadResetExpiryLog()
-        #expect(events.last?.event == "reset_result")
-        #expect(events.last?.error?.contains("503") == true)
-        // Reinitializing from saved history must retain the failed attempt.
-        await fixture.model.setAutoResetEnabled(false)
-        await fixture.model.setAutoResetEnabled(true)
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(await fixture.client.consumeCalls == 1)
+        let id = try #require(fixture.model.activeAccountID)
+        await fixture.model.setAccountLabel(id: id, label: "  Work  ")
+        #expect(fixture.model.accounts.first?.label == "Work")
+        #expect(try await fixture.store.loadRegistry().accounts.first?.label == "Work")
+        await fixture.model.setAccountLabel(id: id, label: "   ")
+        #expect(fixture.model.accounts.first?.label == nil)
     }
 
-    @Test(arguments: [true, false])
-    func allSavedAccountsConsumeWithoutChangingTheActiveLogin(hasActiveLogin: Bool) async throws {
+    @Test func reloginUpdatesMatchingCredentialAndRejectsMismatch() async throws {
         let fixture = try ControllerFixture()
         defer { fixture.clean() }
-        if hasActiveLogin { try fixture.writeActiveCredential() }
-        for index in 1...2 {
-            let profile = AccountProfile(id: UUID(), displayName: "Saved \(index)", email: "saved\(index)@example.test",
-                accountID: "saved-\(index)", createdAt: Date())
-            let home = try await fixture.store.createProfileDirectory(id: profile.id)
-            try Data("saved-fixture".utf8).write(to: home.appending(path: "auth.json"))
-            try await fixture.store.addProfile(profile)
-        }
+        try fixture.writeActiveCredential()
         await fixture.model.start()
-        let originalActiveID = fixture.model.activeAccountID
-        await fixture.client.setResetExpiry(Date().addingTimeInterval(590))
-        await fixture.model.setAutoResetEnabled(true)
+        let id = try #require(fixture.model.activeAccountID)
+
+        await fixture.client.setLoginIdentity(AccountIdentity(accountID: "wrong-account", email: "wrong@example.test"))
+        fixture.model.reloginAccount(id: id)
+        for _ in 0..<200 where fixture.model.isAddingAccount { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(fixture.model.visibleError?.messageKey == "relogin_mismatch")
+
+        await fixture.client.setLoginIdentity(AccountIdentity(accountID: "demo-account", email: "demo@example.test"))
+        fixture.model.reloginAccount(id: id)
+        for _ in 0..<200 where fixture.model.isAddingAccount { try await Task.sleep(for: .milliseconds(10)) }
         await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(await fixture.client.consumeCalls == (hasActiveLogin ? 3 : 2))
-        #expect(fixture.model.activeAccountID == originalActiveID)
-        #expect(fixture.model.usageStates.values.allSatisfy { $0.displayedUsage?.resetCreditsRemaining == 0 })
-        let events = try await fixture.store.loadResetExpiryLog()
-        #expect(Set(events.filter { $0.event == "reset_verified" }.compactMap(\.profileID)) == Set(fixture.model.accounts.map(\.id)))
         #expect(fixture.model.visibleError == nil)
-    }
-
-    @Test func successfulReplyWithoutConsumptionIsLoggedAsVerificationFailure() async throws {
-        let fixture = try ControllerFixture()
-        defer { fixture.clean() }
-        try fixture.writeActiveCredential()
-        await fixture.client.setResetExpiry(Date().addingTimeInterval(590))
-        await fixture.client.doNotConfirmConsumption()
-        await fixture.model.start()
-        await fixture.model.setAutoResetEnabled(true)
-        await fixture.model.waitForWeeklyUsageRefresh()
-        let events = try await fixture.store.loadResetExpiryLog()
-        #expect(events.contains { $0.event == "reset_result" && $0.outcome == .reset })
-        #expect(events.last?.event == "reset_verification_failed")
-        #expect(events.last?.usage?.resetCreditsRemaining == 1)
-        #expect(fixture.model.visibleError?.message.contains("did not confirm") == true)
-        #expect(!events.contains { $0.event == "reset_verified" })
-        fixture.model.refreshWeeklyUsage()
-        await fixture.model.waitForWeeklyUsageRefresh()
-        #expect(await fixture.client.consumeCalls == 1)
+        let saved = try Data(contentsOf: await fixture.store.profileHome(id: id).appendingPathComponent("auth.json"))
+        #expect(String(decoding: saved, as: UTF8.self).contains("relogin-fresh"))
+        #expect(fixture.model.usageStates[id]?.displayedUsage?.remainingPercent == 72)
     }
 
     @Test func activeProfileCannotBeRemoved() async throws {
@@ -314,40 +259,33 @@ private struct ControllerFixture {
 private actor FixtureClient: AccountClient {
     private(set) var identityReads = 0
     private var usageFails = false
-    private var resetExpiry: Date?
-    private var consumedHomes: Set<URL> = []
-    private var resetFails = false
-    private var confirmsConsumption = true
-    private(set) var consumeCalls = 0
-    func failReset() { resetFails = true }
-    func doNotConfirmConsumption() { confirmsConsumption = false }
-    func consumeResetCredit(profileHome: URL, creditID: String, idempotencyKey: String) async throws -> ResetCreditOutcome {
-        consumeCalls += 1
-        #expect(creditID == "fixture-credit")
-        #expect(UUID(uuidString: idempotencyKey) != nil)
-        if resetFails { throw CodexClientError.remoteError(code: 503, message: "fixture reset unavailable") }
-        if confirmsConsumption { consumedHomes.insert(profileHome) }
-        return .reset
-    }
+    private var loginIdentity: AccountIdentity?
     func failUsage() { usageFails = true }
-    func setResetExpiry(_ date: Date) { resetExpiry = date }
+    func setLoginIdentity(_ identity: AccountIdentity) { loginIdentity = identity }
     func readIdentity(profileHome: URL) async throws -> AccountIdentity {
         identityReads += 1
         return AccountIdentity(accountID: "demo-account", email: "demo@example.test")
     }
     func readWeeklyUsage(profileHome: URL) async throws -> WeeklyUsage {
         if usageFails { throw CodexClientError.connectionClosed }
-        let resetConsumed = consumedHomes.contains(profileHome)
         return WeeklyUsage(
-            remainingPercent: resetConsumed ? 100 : 72,
+            remainingPercent: 72,
             resetsAt: Date(timeIntervalSince1970: 2_000_000_000),
-            fiveHourRemainingPercent: 18,
-            resetCreditsRemaining: resetExpiry == nil ? nil : (resetConsumed ? 0 : 1),
-            resetCredits: resetConsumed ? [] : resetExpiry.map { [BankedResetCredit(id: "fixture-credit", status: "available", resetType: "codexRateLimits", expiresAt: $0)] }
+            fiveHourRemainingPercent: 18
         )
     }
     func login(profileHome: URL) async throws -> AccountIdentity {
-        throw CodexClientError.loginFailed("Fixture login is disabled.")
+        guard let loginIdentity else {
+            throw CodexClientError.loginFailed("Fixture login is disabled.")
+        }
+        let claims = Data(#"{"email":"\#(loginIdentity.email ?? "")"}"#.utf8).base64EncodedString()
+        let payload = try JSONSerialization.data(withJSONObject: ["tokens": [
+            "account_id": loginIdentity.accountID ?? "",
+            "access_token": "relogin-fresh",
+            "id_token": "header.\(claims).signature",
+        ]])
+        try payload.write(to: profileHome.appendingPathComponent("auth.json"))
+        return loginIdentity
     }
 }
 

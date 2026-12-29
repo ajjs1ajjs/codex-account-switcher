@@ -50,7 +50,9 @@ struct SettingsView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .fixedSize()
+                .disabled(!model.settings.showsMenuBarPercentage)
             }
+            .opacity(model.settings.showsMenuBarPercentage ? 1 : 0.45)
             rowDivider
             settingRow("show_five_hour_usage") {
                 settingSwitch("show_five_hour_usage", isOn: Binding(
@@ -67,6 +69,7 @@ struct SettingsView: View {
                     Text(model.text("system_default")).tag(AppLanguage.system)
                     Text(model.text("english")).tag(AppLanguage.english)
                     Text(model.text("simplified_chinese")).tag(AppLanguage.simplifiedChinese)
+                    Text(model.text("ukrainian")).tag(AppLanguage.ukrainian)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
@@ -88,7 +91,9 @@ struct SettingsView: View {
                 Text(model.format("current_version", updater.currentVersion))
                     .monospacedDigit()
                 Spacer(minLength: 8)
-                Button(model.text("check_for_updates")) { updater.checkForUpdates() }
+                Button(model.text(updater.availableVersion != nil ? "update_action" : "check_for_updates")) {
+                    updater.checkForUpdates()
+                }
                     .buttonStyle(.bordered)
                     .fixedSize()
                     .disabled((!updater.canCheckForUpdates && updater.availableVersion == nil)

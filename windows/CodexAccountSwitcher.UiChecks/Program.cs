@@ -93,6 +93,19 @@ internal static class Program
                 File.WriteAllText(current + ".old", "leftover");
                 NativeSettings.CleanupReplacedExecutable(current);
                 Assert(!File.Exists(current + ".old"), "CleanupReplacedExecutable must remove leftover .old file.");
+                Assert(NativeSettings.IsAllowedUpdateUri(new Uri("https://github.com/ajjs1ajjs/codex-account-switcher/releases/download/v0.1.32/app.exe")),
+                    "GitHub HTTPS download URLs must be allowed.");
+                Assert(!NativeSettings.IsAllowedUpdateUri(new Uri("https://untrusted.example/app.exe")),
+                    "Untrusted download hosts must be rejected.");
+                Assert(NativeSettings.IsLaunchCommandCurrent($"\"{current}\" --background", current)
+                    && !NativeSettings.IsLaunchCommandCurrent("\"C:\\moved\\app.exe\" --background", current),
+                    "LaunchAtLogin must verify that the registry entry matches the current executable path.");
+                var runtimeRoot = Path.Combine(tempUpdateDir, "runtime-root");
+                Directory.CreateDirectory(Path.Combine(runtimeRoot, "OLDHASH"));
+                Directory.CreateDirectory(Path.Combine(runtimeRoot, "CURRENTHASH"));
+                HostRuntime.CleanupOldRuntimes(runtimeRoot, "CURRENTHASH");
+                Assert(!Directory.Exists(Path.Combine(runtimeRoot, "OLDHASH")) && Directory.Exists(Path.Combine(runtimeRoot, "CURRENTHASH")),
+                    "HostRuntime.CleanupOldRuntimes must remove stale extracted runtimes and preserve the active one.");
             } finally {
                 if (Directory.Exists(tempUpdateDir)) Directory.Delete(tempUpdateDir, true);
             }
@@ -174,7 +187,11 @@ internal static class Program
             Assert(!All<CheckBox>(window).Any(toggle => System.Windows.Automation.AutomationProperties.GetName(toggle) == client.State.Text("auto_reset")),
                 "Minimal settings omit experimental auto-reset.");
             Assert(!All<TextBlock>(window).Any(text => text.Text is "保存" or "Save"), "Settings must not have a Save flow.");
-            client.State = client.State with { Settings = client.State.Settings with { ShowsFiveHourUsage = true } };
+            client.State = client.State with { Settings = client.State.Settings with { ShowsMenuBarPercentage = false } };
+            window.Navigate("settings");
+            var windowPicker = All<ComboBox>(window).Single(box => System.Windows.Automation.AutomationProperties.GetName(box) == client.State.Text("status_bar_usage_window"));
+            Assert(!windowPicker.IsEnabled, "Status bar usage window picker must be disabled when tray percentage is off.");
+            client.State = client.State with { Settings = client.State.Settings with { ShowsMenuBarPercentage = true, ShowsFiveHourUsage = true } };
             window.Navigate("accounts"); Render(window, Path.Combine(output, "accounts-five-hour-zh.png"));
             Assert(All<TextBlock>(window).Count(text => text.Text == "5 小时") == 2, "Five-hour view must be per account.");
             var closed = false; window.Closed += (_, _) => closed = true;
@@ -278,18 +295,20 @@ internal static class Program
                 ["auto_reset_hint"] = "到期前 10 分钟自动使用所有已保存账号的 reset；应用须运行且电脑保持唤醒。", ["open_reset_log"] = "打开日志文件夹",
                 ["show_menu_bar_percentage"] = "在菜单栏显示百分比", ["status_bar_usage_window"] = "状态栏显示额度",
                 ["show_five_hour_usage"] = "显示 5 小时用量", ["language"] = "语言",
-                ["system_default"] = "跟随系统", ["english"] = "English", ["simplified_chinese"] = "简体中文", ["five_hour"] = "5 小时", ["weekly"] = "7 天",
+                ["system_default"] = "跟随系统", ["english"] = "English", ["simplified_chinese"] = "简体中文", ["ukrainian"] = "Українська", ["five_hour"] = "5 小时", ["weekly"] = "7 天",
+                ["refresh"] = "刷新", ["relogin"] = "重新登录", ["edit_label"] = "编辑标签", ["label_placeholder"] = "标签（可选）", ["save"] = "保存",
                 ["automatically_check_updates"] = "自动检查更新", ["update_check_hint"] = "每小时检查一次，有新版本时显示蓝点。",
                 ["update_available"] = "发现新版本 %@", ["update_action"] = "更新…",
                 ["update_downloading"] = "正在下载并校验 v%@…", ["update_checking"] = "正在检查更新…",
                 ["update_up_to_date"] = "当前已是最新版本。",
                 ["update_install_failed"] = "更新下载或安装失败，可打开发布页手动下载。",
+                ["update_install_permission_denied"] = "当前目录无写入权限，无法应用内更新。请将应用移至可写目录或打开发布页手动下载。",
                 ["open_release_page"] = "打开发布页",
                 ["current_version"] = "当前版本 %@", ["check_for_updates"] = "检查更新", ["cancel"] = "取消", ["switch"] = "切换账号",
                 ["switch_title"] = "切换到 %@？", ["switch_body_windows"] = "将强制结束 Codex Desktop 及其子进程，然后重新打开 Desktop。正在运行的任务会被中断，未保存的状态可能丢失。请先完成或停止 Desktop 任务再切换。独立启动的 CLI 会话保持运行，新 CLI 会话将使用所选账号。"
             });
         }
-        public Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null) {
+        public Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null, string? label = null) {
             Commands.Add(command + ":" + value); return Task.CompletedTask;
         }
     }

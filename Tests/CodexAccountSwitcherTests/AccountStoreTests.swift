@@ -426,6 +426,21 @@ struct AccountStoreTests {
         #expect(!FileManager.default.fileExists(atPath: legacy.path))
     }
 
+    @Test func rejectsSymlinkedStorageFilesOnMacOS() async throws {
+        let fixture = try StoreFixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.support, withIntermediateDirectories: true)
+        let outside = fixture.root.appending(path: "outside.json")
+        try Data(#"{"activeAccountID":null,"accounts":[]}"#.utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: fixture.support.appending(path: "accounts.json"),
+            withDestinationURL: outside
+        )
+        await #expect(throws: POSIXError.self) {
+            _ = try await fixture.store.loadRegistry()
+        }
+    }
+
     private func permissions(_ url: URL) throws -> Int {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes[.posixPermissions] as? NSNumber)?.intValue ?? -1

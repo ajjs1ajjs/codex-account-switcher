@@ -6,8 +6,12 @@ SCRIPT_DIR=${0:A:h}
 PROJECT_DIR=${SCRIPT_DIR:h}
 RESOURCE_BUNDLE="CodexAccountSwitcher_CodexAccountSwitcher.bundle"
 APP_ICON="$PROJECT_DIR/assets/AppIcon.icns"
-APP_VERSION=${RELEASE_VERSION:-0.1.31}
+APP_VERSION=${RELEASE_VERSION:-0.1.32}
 CODESIGN_IDENTITY=${CODESIGN_IDENTITY:--}
+
+if [[ -z "${SDKROOT:-}" && "$(xcode-select -p)" == */CommandLineTools && -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
+    export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+fi
 
 cd "$PROJECT_DIR"
 BUILD_ARGUMENTS=(-c release)

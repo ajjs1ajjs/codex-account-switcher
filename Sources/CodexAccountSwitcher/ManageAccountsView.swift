@@ -6,6 +6,7 @@ struct ManageAccountsView: View {
     let onBack: () -> Void
 
     @State private var page: ManageAccountsPage = .accounts
+    @State private var labelDraft = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,6 +23,8 @@ struct ManageAccountsView: View {
                 accountList
             case let .remove(account):
                 removePage(account)
+            case let .editLabel(account):
+                editLabelPage(account)
             }
         }
     }
@@ -32,6 +35,8 @@ struct ManageAccountsView: View {
             model.text("accounts")
         case let .remove(account):
             model.format("remove_title", account.displayName)
+        case .editLabel:
+            model.text("edit_label")
         }
     }
 
@@ -39,7 +44,7 @@ struct ManageAccountsView: View {
         switch page {
         case .accounts:
             onBack()
-        case .remove:
+        case .remove, .editLabel:
             page = .accounts
         }
     }
@@ -154,9 +159,48 @@ struct ManageAccountsView: View {
         .padding(14)
     }
 
+    private func editLabelPage(_ account: AccountProfile) -> some View {
+        let accountTitle = account.email.flatMap { $0.isEmpty ? nil : $0 } ?? account.displayName
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: accountTitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            TextField(model.text("label_placeholder"), text: $labelDraft)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    saveLabel(for: account)
+                }
+
+            HStack(spacing: 7) {
+                Button(model.text("cancel")) {
+                    page = .accounts
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+
+                Button(model.text("save")) {
+                    saveLabel(for: account)
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                .disabled(model.isMutating || model.isAddingAccount)
+            }
+        }
+        .padding(14)
+    }
+
+    private func saveLabel(for account: AccountProfile) {
+        let value = labelDraft
+        page = .accounts
+        Task { await model.setAccountLabel(id: account.id, label: value) }
+    }
+
     private func managedAccountRow(_ account: AccountProfile) -> some View {
         let title = account.email.flatMap { $0.isEmpty ? nil : $0 } ?? account.displayName
-        return HStack(spacing: 9) {
+        return HStack(spacing: 7) {
             Text(account.initials)
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .frame(width: 28, height: 28)
@@ -168,7 +212,43 @@ struct ManageAccountsView: View {
                 .truncationMode(.tail)
                 .help(title)
 
-            Spacer(minLength: 5)
+            if let label = account.label, !label.isEmpty {
+                Text(verbatim: label)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                labelDraft = account.label ?? ""
+                page = .editLabel(account)
+            } label: {
+                Image(systemName: "tag")
+                    .font(.system(size: 11))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(model.text("edit_label"))
+            .accessibilityLabel(model.text("edit_label"))
+            .disabled(model.isMutating || model.isAddingAccount)
+
+            Button {
+                model.reloginAccount(id: account.id)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(model.text("relogin"))
+            .accessibilityLabel(model.text("relogin"))
+            .disabled(model.isMutating || model.isAddingAccount)
 
             if account.id == model.activeAccountID {
                 Text(model.text("active"))
@@ -179,12 +259,12 @@ struct ManageAccountsView: View {
                     page = .remove(account)
                 } label: {
                     Image(systemName: "trash")
-                        .frame(width: 25, height: 25)
+                        .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help(model.format("remove_title", account.displayName))
                 .accessibilityLabel(model.format("remove_title", account.displayName))
-                .disabled(model.isMutating)
+                .disabled(model.isMutating || model.isAddingAccount)
             }
         }
         .padding(.horizontal, 8)
@@ -197,6 +277,7 @@ struct ManageAccountsView: View {
 private enum ManageAccountsPage {
     case accounts
     case remove(AccountProfile)
+    case editLabel(AccountProfile)
 }
 
 struct PopoverHeader: View {

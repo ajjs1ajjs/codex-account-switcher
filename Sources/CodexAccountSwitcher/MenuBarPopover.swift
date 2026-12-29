@@ -5,7 +5,6 @@ import SwiftUI
 struct MenuBarPopover: View {
     @ObservedObject var model: AppModel
     @ObservedObject var updater: AppUpdater
-    @ObservedObject var tiboForecast: TiboForecastModel
     @State private var page: PopoverPage = .accounts
 
     var body: some View {
@@ -137,6 +136,16 @@ struct MenuBarPopover: View {
                 }
                 .disabled(model.isMutating)
 
+                FooterIconAction(
+                    title: model.text("refresh"),
+                    systemImage: "arrow.clockwise",
+                    isSpinning: model.isRefreshingUsage,
+                    shortcut: KeyboardShortcut("r", modifiers: .command)
+                ) {
+                    model.refreshWeeklyUsage()
+                }
+                .disabled(model.isMutating || model.isRefreshingUsage)
+
                 FooterAction(
                     title: model.text("quit"),
                     systemImage: "power",
@@ -163,7 +172,6 @@ struct MenuBarPopover: View {
                     AccountRow(
                         account: account,
                         usageState: model.usageStates[account.id] ?? .idle,
-                        subscription: model.subscriptionSnapshots[account.id],
                         isActive: account.id == model.activeAccountID,
                         language: model.settings.language,
                         showsFiveHourUsage: model.settings.showsFiveHourUsage
@@ -293,6 +301,41 @@ private struct FooterAction: View {
         .buttonStyle(.plain)
         .keyboardShortcut(shortcut)
         .frame(maxWidth: .infinity)
+        .background(
+            Color.primary.opacity(isHovering ? 0.06 : 0),
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .onHover { isHovering = $0 }
+    }
+}
+
+private struct FooterIconAction: View {
+    let title: String
+    let systemImage: String
+    var isSpinning = false
+    var shortcut: KeyboardShortcut?
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if isSpinning {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+            }
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(shortcut)
+        .accessibilityLabel(title)
+        .help(title)
         .background(
             Color.primary.opacity(isHovering ? 0.06 : 0),
             in: RoundedRectangle(cornerRadius: 7, style: .continuous)

@@ -49,6 +49,22 @@ struct CodexExecutableLocatorTests {
         #expect(try CodexExecutableLocator(desktopApplicationURLs: [root]).locate(environment: [:]) == modern)
     }
 
+    @Test func fallsBackToDirectPathWhenLoginShellFails() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fallback-tests-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let executable = bin.appendingPathComponent("codex")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let launch = try CodexExecutableLocator(desktopApplicationURLs: []).launchConfiguration(environment: [
+            "SHELL": "/nonexistent/broken-shell",
+            "PATH": bin.path,
+        ])
+        #expect(launch.executable == executable)
+    }
+
     @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/zsh"])
     func readsPOSIXLoginShellConfiguration(shell: String) throws {
         try checkLoginShell(shell)

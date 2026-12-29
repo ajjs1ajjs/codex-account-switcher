@@ -59,7 +59,7 @@ OpenAI's official account switcher currently applies to ChatGPT on the web and [
 
 ## Download
 
-[Latest version v0.1.31](https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest) includes both macOS and Windows packages with SHA-256 checksums.
+[Latest version v0.1.32](https://github.com/ajjs1ajjs/codex-account-switcher/releases/latest) includes both macOS and Windows packages with SHA-256 checksums.
 
 | Platform | Requirements | Download and install |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Launch the app, add accounts through browser sign-in, then select and confirm a 
 | **Local account storage** | Keep saved account data on your computer without an app-owned proxy or cloud account service. |
 | **Usage at a glance** | Check weekly allowance in account rows by default, or enable the exact 300-minute (5-hour) service window and reset time in Settings. The optional row is off by default. Choose whether the menu bar or Windows tray shows the 5-hour or weekly remaining percentage; it defaults to 5-hour usage. |
 | **In-app Windows updates** | Check hourly or manually for new releases, verify the Windows EXE SHA-256 digest in-app, swap the executable, and relaunch cleanly. |
-| **Native apps on both platforms** | SwiftUI on macOS and WPF on Windows, with English and Simplified Chinese interfaces. |
+| **Native apps on both platforms** | SwiftUI on macOS and WPF on Windows, with English, Simplified Chinese, and Ukrainian interfaces. |
 
 ## How it works
 
@@ -141,11 +141,9 @@ Create a local macOS app bundle:
 
 The bundle is written to `.build/release/Codex Switch.app`.
 
-### Automated releases
+### Releases
 
-Push a matching `v*` tag from a tested main commit to publish. The version in `CITATION.cff`, the Mac packaging default, the Codex client, and `windows/Directory.Build.props` must agree. Ordinary main pushes run CI only.
-
-GitHub Actions tests and packages both platforms from the same tag. The publish job waits for both, verifies checksums (and the signed Mac feed when `SPARKLE_PRIVATE_KEY` is configured), uploads the DMG and EXE to a draft, then publishes one Latest release. Release notes list only changes. See [release management](docs/platform-releases.md).
+macOS releases are built locally with `./scripts/package-dmg.sh <version>` (which also signs `appcast.xml`), while pushes to `main` build and test the Windows package on GitHub Actions. The version in `CITATION.cff`, `scripts/package-local-app.sh`, `Sources/SwitcherCore/CodexClient.swift`, and `windows/Directory.Build.props` must agree. `.github/workflows/release.yml` remains available as a manual `workflow_dispatch` fallback. See [release management](docs/platform-releases.md).
 
 ### Project map
 

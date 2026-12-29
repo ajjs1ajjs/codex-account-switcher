@@ -245,7 +245,7 @@ private actor JSONRPCSession {
             "params": [
                 "clientInfo": [
                     "name": "codex_account_switcher",
-                    "title": "Codex Account Switcher",
+                    "title": "Codex Switch",
                     "version": clientVersion,
                 ],
             ],
@@ -351,13 +351,23 @@ private actor JSONRPCSession {
 public struct CodexExecutableLocator: Sendable {
     public let explicitURL: URL?
     private let desktopApplicationURLs: [URL]
+    private let useLaunchServicesLookup: Bool
 
-    public init(explicitURL: URL? = nil, desktopApplicationURLs: [URL] = [
-        URL(fileURLWithPath: "/Applications/ChatGPT.app"),
-        URL(fileURLWithPath: "/Applications/Codex.app"),
-    ]) {
+    public init(explicitURL: URL? = nil, desktopApplicationURLs: [URL]? = nil) {
         self.explicitURL = explicitURL
-        self.desktopApplicationURLs = desktopApplicationURLs
+        if let desktopApplicationURLs {
+            self.desktopApplicationURLs = desktopApplicationURLs
+            self.useLaunchServicesLookup = false
+        } else {
+            let userCodex = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Applications/Codex.app")
+            self.desktopApplicationURLs = [
+                URL(fileURLWithPath: "/Applications/Codex.app"),
+                userCodex,
+                URL(fileURLWithPath: "/Applications/ChatGPT.app"),
+            ]
+            self.useLaunchServicesLookup = true
+        }
     }
 
     public func locate(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> URL {
@@ -410,7 +420,15 @@ public struct CodexExecutableLocator: Sendable {
         }
         #if os(macOS)
         if command == nil || command == "" {
-            for applicationURL in desktopApplicationURLs {
+            var candidateApps: [URL] = []
+            #if canImport(AppKit)
+            if useLaunchServicesLookup,
+               let registered = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") {
+                candidateApps.append(registered)
+            }
+            #endif
+            candidateApps.append(contentsOf: desktopApplicationURLs)
+            for applicationURL in candidateApps {
                 for relativePath in [
                     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                     "Contents/Resources/codex",
@@ -433,28 +451,73 @@ public struct CodexExecutableLocator: Sendable {
         if explicitURL == nil {
             // GUI apps do not inherit the terminal's login PATH. Read the same shell settings
             // Desktop uses, and pass that PATH to npm's `#!/usr/bin/env node` launcher as well.
-            let shell = Process()
-            let output = Pipe()
-            shell.executableURL = URL(fileURLWithPath: environment["SHELL"] ?? "/bin/zsh")
-            // Quoted PATH is colon-separated in fish too. Keep defaulting in locate()
-            // because fish does not support POSIX ${VAR:-default} expansion.
-            shell.arguments = ["-l", "-c", "printf '\\0%s\\0%s\\0' \"$PATH\" \"$CODEX_CLI_PATH\""]
-            shell.environment = environment
-            shell.standardOutput = output
-            shell.standardError = FileHandle.nullDevice
-            try shell.run()
-            let bytes = output.fileHandleForReading.readDataToEndOfFile()
-            shell.waitUntilExit()
-            let fields = String(decoding: bytes, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: false)
-            guard shell.terminationStatus == 0, fields.count >= 4 else {
+            if let resolved = Self.readLoginShellVariables(environment: environment) {
+                environment["PATH"] = resolved.path
+                environment["CODEX_CLI_PATH"] = resolved.cliPath
+            } else if let fallback = try? locate(environment: environment) {
+                return (fallback, environment)
+            } else {
                 throw CodexClientError.processLaunchFailed("Could not read the login shell's Codex path.")
             }
-            environment["PATH"] = String(fields[fields.count - 3])
-            environment["CODEX_CLI_PATH"] = String(fields[fields.count - 2])
         }
         #endif
         return (try locate(environment: environment), environment)
     }
+
+    #if !os(Windows)
+    private static func readLoginShellVariables(
+        environment: [String: String],
+        timeoutSeconds: TimeInterval = 5.0
+    ) -> (path: String, cliPath: String)? {
+        let shell = Process()
+        let output = Pipe()
+        shell.executableURL = URL(fileURLWithPath: environment["SHELL"] ?? "/bin/zsh")
+        // Quoted PATH is colon-separated in fish too. Keep defaulting in locate()
+        // because fish does not support POSIX ${VAR:-default} expansion.
+        shell.arguments = ["-l", "-c", "printf '\\0%s\\0%s\\0' \"$PATH\" \"$CODEX_CLI_PATH\""]
+        shell.environment = environment
+        shell.standardOutput = output
+        shell.standardError = FileHandle.nullDevice
+
+        final class Collector: @unchecked Sendable {
+            let lock = NSLock()
+            var data = Data()
+        }
+        let collector = Collector()
+        let readHandle = output.fileHandleForReading
+        let done = DispatchSemaphore(value: 0)
+        readHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                done.signal()
+            } else {
+                collector.lock.lock()
+                collector.data.append(chunk)
+                collector.lock.unlock()
+            }
+        }
+        do {
+            try shell.run()
+        } catch {
+            readHandle.readabilityHandler = nil
+            return nil
+        }
+        let deadline = DispatchTime.now() + timeoutSeconds
+        if done.wait(timeout: deadline) == .timedOut {
+            readHandle.readabilityHandler = nil
+            if shell.isRunning { shell.terminate() }
+            return nil
+        }
+        shell.waitUntilExit()
+        collector.lock.lock()
+        let bytes = collector.data
+        collector.lock.unlock()
+        let fields = String(decoding: bytes, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: false)
+        guard shell.terminationStatus == 0, fields.count >= 4 else { return nil }
+        return (String(fields[fields.count - 3]), String(fields[fields.count - 2]))
+    }
+    #endif
 
     private func isExecutable(_ path: String) -> Bool {
         #if os(Windows)
@@ -467,14 +530,37 @@ public struct CodexExecutableLocator: Sendable {
     }
 }
 
-public enum ResetCreditOutcome: String, Codable, Sendable {
-    case reset, nothingToReset, noCredit, alreadyRedeemed
-}
-
 public protocol AccountClient: CodexIdentityReading {
     func readWeeklyUsage(profileHome: URL) async throws -> WeeklyUsage
-    func consumeResetCredit(profileHome: URL, creditID: String, idempotencyKey: String) async throws -> ResetCreditOutcome
     func login(profileHome: URL) async throws -> AccountIdentity
+}
+
+private actor LaunchConfigurationCache {
+    private var cached: (executable: URL, environment: [String: String])?
+
+    func resolve(using locator: CodexExecutableLocator) async throws -> (executable: URL, environment: [String: String]) {
+        if let cached, isStillExecutable(cached.executable) {
+            return cached
+        }
+        let resolved = try await Task.detached(priority: .userInitiated) {
+            try locator.launchConfiguration()
+        }.value
+        cached = resolved
+        return resolved
+    }
+
+    func invalidate() {
+        cached = nil
+    }
+
+    private func isStillExecutable(_ url: URL) -> Bool {
+        #if os(Windows)
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        #else
+        return FileManager.default.isExecutableFile(atPath: url.path)
+        #endif
+    }
 }
 
 public struct CodexClient: AccountClient {
@@ -482,9 +568,10 @@ public struct CodexClient: AccountClient {
     public let requestTimeout: Duration
     public let clientVersion: String
     private let openBrowser: @Sendable (URL) async throws -> Void
+    private let launchCache = LaunchConfigurationCache()
 
     public init(locator: CodexExecutableLocator = .init(), requestTimeout: Duration = .seconds(20),
-                clientVersion: String = "0.1.31",
+                clientVersion: String = "0.1.32",
                 openBrowser: @escaping @Sendable (URL) async throws -> Void = CodexClient.defaultOpenBrowser) {
         self.locator = locator
         self.requestTimeout = requestTimeout
@@ -523,47 +610,10 @@ public struct CodexClient: AccountClient {
             )
         }
         let availableCount = result["rateLimitResetCredits"]?["availableCount"]?.intValue
-        let credits: [BankedResetCredit]?
-        switch result["rateLimitResetCredits"]?["credits"] {
-        case let .array(rows):
-            credits = try rows.map { row in
-                guard let id = row["id"]?.stringValue, !id.isEmpty,
-                      let status = row["status"]?.stringValue,
-                      let resetType = row["resetType"]?.stringValue else {
-                    throw CodexClientError.malformedResponse
-                }
-                let expiresAt: Date?
-                switch row["expiresAt"] {
-                case .none, .null: expiresAt = nil
-                case let .number(seconds) where seconds.isFinite:
-                    expiresAt = Date(timeIntervalSince1970: seconds)
-                default: throw CodexClientError.malformedResponse
-                }
-                return BankedResetCredit(id: id, status: status, resetType: resetType, expiresAt: expiresAt)
-            }
-        case .none, .null: credits = nil
-        default: throw CodexClientError.malformedResponse
-        }
         return try WeeklyUsageNormalizer.normalize(
             parseWindows(result),
-            resetCreditsRemaining: availableCount.flatMap { $0 >= 0 ? $0 : nil },
-            resetCredits: credits
+            resetCreditsRemaining: availableCount.flatMap { $0 >= 0 ? $0 : nil }
         )
-    }
-
-    public func consumeResetCredit(profileHome: URL, creditID: String, idempotencyKey: String) async throws -> ResetCreditOutcome {
-        let result = try await withSession(profileHome: profileHome) { session in
-            try await session.request(
-                method: "account/rateLimitResetCredit/consume", id: 1,
-                params: ["creditId": creditID, "idempotencyKey": idempotencyKey],
-                timeout: requestTimeout
-            )
-        }
-        guard let value = result["outcome"]?.stringValue,
-              let outcome = ResetCreditOutcome(rawValue: value) else {
-            throw CodexClientError.malformedResponse
-        }
-        return outcome
     }
 
     public func login(profileHome: URL) async throws -> AccountIdentity {
@@ -608,8 +658,14 @@ public struct CodexClient: AccountClient {
         profileHome: URL,
         operation: (JSONRPCSession) async throws -> T
     ) async throws -> T {
-        let launch = try locator.launchConfiguration()
-        let session = try JSONRPCSession(executableURL: launch.executable, profileHome: profileHome, environment: launch.environment)
+        let launch = try await launchCache.resolve(using: locator)
+        let session: JSONRPCSession
+        do {
+            session = try JSONRPCSession(executableURL: launch.executable, profileHome: profileHome, environment: launch.environment)
+        } catch {
+            await launchCache.invalidate()
+            throw error
+        }
         return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()

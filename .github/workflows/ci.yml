@@ -49,10 +49,14 @@ jobs:
           swift --version
 
       - name: Check changed lines for whitespace errors
+        if: github.event_name != 'workflow_dispatch'
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: git diff --check "$BASE_SHA...$HEAD_SHA"
+        run: |
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            git diff --check "$BASE_SHA...$HEAD_SHA"
+          fi
 
       - name: Install fish for login-shell regression tests
         run: brew install fish

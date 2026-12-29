@@ -32,8 +32,8 @@ Each release includes:
 - `Codex-Account-Switcher-windows-x64.exe` and `.sha256`
 - The signed macOS `appcast.xml`
 
-Both website download buttons use `/releases/latest/download/<asset>`. macOS uses the dedicated Pages feed; legacy Mac installations using `/releases/latest/download/appcast.xml` continue to work because every unified release includes that file. Pages refreshes after a successful unified release and preserves the signed feed contents.
+Both website download buttons use `/releases/latest/download/<asset>`. macOS checks the signed `appcast.xml` published as a release asset at `/releases/latest/download/appcast.xml` (and Pages also mirrors the signed feed after a published release).
 
-Windows 0.1.12 and later select stable `v*` releases containing a Windows EXE. The initial Windows 0.1.11 preview only recognized `windows-v*`; it needs one manual upgrade to enter the unified channel. Windows opens the update download page and does not replace its running EXE automatically. The EXE remains unsigned.
+Windows selects stable `v*` releases containing a Windows EXE, downloads the EXE in-app, verifies its SHA-256 digest, swaps the executable, and relaunches (with release-page fallback). The EXE remains unsigned.
 
 The previous separate macOS/Windows release entries may be removed after verifying the unified replacement. Preserve their Git tags and commits. Old version-specific asset links stop working when their release entries are removed; current documentation and download buttons must point to the unified release.
