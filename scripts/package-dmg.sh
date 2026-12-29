@@ -54,6 +54,7 @@ cat "$artifact.sha256"
 repository=https://github.com/ajjs1ajjs/codex-account-switcher
 mkdir "$work/feed"
 cp "$artifact" "$work/feed/"
+rm -f "${artifact:h}/appcast.xml"
 "$sparkle/generate_appcast" --account "$key_account" \
     --download-url-prefix "$repository/releases/download/v$VERSION/" \
     --full-release-notes-url "$repository/releases/tag/v$VERSION" \

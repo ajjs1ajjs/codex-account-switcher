@@ -189,6 +189,7 @@ internal static class Program
             Assert(!All<TextBlock>(window).Any(text => text.Text is "保存" or "Save"), "Settings must not have a Save flow.");
             client.State = client.State with { Settings = client.State.Settings with { ShowsMenuBarPercentage = false } };
             window.Navigate("settings");
+            window.UpdateLayout();
             var windowPicker = All<ComboBox>(window).Single(box => System.Windows.Automation.AutomationProperties.GetName(box) == client.State.Text("status_bar_usage_window"));
             Assert(!windowPicker.IsEnabled, "Status bar usage window picker must be disabled when tray percentage is off.");
             client.State = client.State with { Settings = client.State.Settings with { ShowsMenuBarPercentage = true, ShowsFiveHourUsage = true } };
